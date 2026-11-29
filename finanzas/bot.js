@@ -31,6 +31,7 @@ const chatConfig = require("./chatConfig");
 const custodias = require("./custodias");
 const prestamos = require("./prestamos");
 const diasLibres = require("./diasLibres");
+const deshacerWhatsapp = require("./deshacerWhatsapp");
 
 // Identificadores propios de la cuenta, para reconocer el chat de
 // "mensajes contigo mismo".
@@ -229,6 +230,13 @@ function parseCashboxLine(rawLine) {
   // resta ni sale en Movimientos. Se guarda con el primer número que
   // traiga, o sin monto si no trae ninguno.
   const cuentaRef = referenceAccounts.matchNombre(norm);
+  // "Menos 2842.75 caja cuzco Patrick deuda total": empieza con "menos",
+  // así que parece un gasto, pero nombra la anotación "total". Antes se
+  // guardaba como anotación en silencio (no restaba de la caja) y el pago
+  // de la deuda no aparecía en Gastos. Ahora se pregunta.
+  if (cuentaRef && mMenos) {
+    return { type: "dudosa_ref", monto: montoDe(mMenos), cuenta: cuentaRef, descripcion: mMenos[3].trim() || text, original: text, correccion };
+  }
   if (cuentaRef) {
     const numRef = text.match(/(\d+(?:\.\d+)?)/);
     return { type: "referencia", monto: numRef ? parseFloat(numRef[1]) : 0, cuenta: cuentaRef, descripcion: text };
@@ -260,34 +268,101 @@ function parseCashboxLine(rawLine) {
   return null;
 }
 
-// ---------- Lo que no se entendió: el bot pregunta ----------
-// Cada pregunta queda esperando la respuesta (1, 2, 3 o 4) citando el
-// mensaje del bot. En memoria: si el bot se reinicia, se avisa que hay que
-// escribirla de nuevo.
+// ---------- Las preguntas del bot ----------
+// Cada pregunta queda esperando la respuesta (un número) citando el mensaje
+// del bot. En memoria: si el bot se reinicia, se avisa que hay que escribirla
+// de nuevo. Todas empiezan con 🤔. Tipos:
+//   "dudosa"  una línea que no se entendió (1 ganancia, 2 gasto, 3 saldo, 4 nada)
+//   "ref"     "menos ..." que nombra una anotación (1 gasto, 2 anotación, 3 nada)
+//   "cual"    el gasto se parece a varios pendientes (1..n, o ninguno)
+//   "abono"   pagó bastante menos que la cuota (1 abono, 2 completo, 3 no es)
+//   "termino" ¿con esto terminó de pagarlo? (1 sí, 2 no)
 const PREGUNTA_TTL_MS = 24 * 60 * 60 * 1000;
 // Un "2" suelto, sin citar, solo se toma como respuesta si hay una sola
 // pregunta abierta y es reciente.
 const RESPUESTA_SUELTA_MS = 30 * 60 * 1000;
-const INICIO_PREGUNTA = "🤔 No anoté";
+const INICIO_PREGUNTA = "🤔";
+const PIE_PREGUNTA = "Responde este mensaje con el número.";
+
+function fechaCorta(label) {
+  return label ? label.slice(8, 10) + "/" + label.slice(5, 7) : "";
+}
 
 function textoPregunta(dudosa, anotoLoDemas) {
   const monto = formatSoles(dudosa.monto);
-  const lineas = [`${INICIO_PREGUNTA} «${dudosa.descripcion}»: no sé qué es.`];
+  const lineas = [`${INICIO_PREGUNTA} No anoté «${dudosa.descripcion}»: no sé qué es.`];
   if (anotoLoDemas) lineas.push("Lo demás del mensaje sí lo anoté.");
   lineas.push(`1 = ganancia de ${monto}`, `2 = gasto de ${monto}`);
   if (dudosa.palabras) {
     lineas.push(`3 = saldo de la cuenta «${dudosa.palabras}» (no suma ni resta; la próxima vez lo anoto solo)`);
   }
-  lineas.push("4 = nada, ignóralo", "Responde este mensaje con el número.");
+  lineas.push("4 = nada, ignóralo", PIE_PREGUNTA);
   return lineas.join("\n");
 }
 
-async function preguntarDudosa(bot, chatId, msg, dudosa, anotoLoDemas) {
+function textoPreguntaRef(e, anotoLoDemas) {
+  const lineas = [`${INICIO_PREGUNTA} «${e.original}»: ¿es un gasto o una anotación?`];
+  if (anotoLoDemas) lineas.push("Lo demás del mensaje sí lo anoté.");
+  lineas.push(
+    `1 = gasto de ${formatSoles(e.monto)} (resta de la caja)`,
+    `2 = anotación en «${e.cuenta}» (no suma ni resta)`,
+    "3 = nada, ignóralo",
+    PIE_PREGUNTA
+  );
+  return lineas.join("\n");
+}
+
+function textoPreguntaCual(d) {
+  const lineas = [`${INICIO_PREGUNTA} «${d.descripcion}» (${formatSoles(d.monto)}): ¿de cuál pendiente es?`];
+  d.opciones.forEach((o, i) => lineas.push(`${i + 1} = ${o.label} (${formatSoles(o.monto)})`));
+  lineas.push(`${d.opciones.length + 1} = de ninguno, solo el gasto`, "El gasto ya quedó anotado en la caja.", PIE_PREGUNTA);
+  return lineas.join("\n");
+}
+
+function textoPreguntaAbono(d) {
+  return [
+    `${INICIO_PREGUNTA} Pagaste ${formatSoles(d.monto)} y lo que toca de «${d.label}» es ${formatSoles(d.debe)}.`,
+    `1 = fue un abono: falta ${formatSoles(Math.max(Math.round((d.debe - d.monto) * 100) / 100, 0))}`,
+    "2 = pagué completo (vino menos)",
+    `3 = no es de «${d.label}», solo el gasto`,
+    PIE_PREGUNTA,
+  ].join("\n");
+}
+
+function textoPreguntaTermino(d) {
+  return [
+    `${INICIO_PREGUNTA} Pagaste ${formatSoles(d.monto)} a «${d.label}» (la cuota es ${formatSoles(d.cuota)}). ¿Terminaste de pagarlo?`,
+    "1 = sí, ya terminé: no me avises más",
+    d.conMarca ? "2 = no, fue solo una cuota" : "2 = no, sigue igual",
+    PIE_PREGUNTA,
+  ].join("\n");
+}
+
+function textoDePregunta(p) {
+  if (p.tipo === "ref") return textoPreguntaRef(p.datos.entrada, p.datos.anotoLoDemas);
+  if (p.tipo === "cual") return textoPreguntaCual(p.datos);
+  if (p.tipo === "abono") return textoPreguntaAbono(p.datos);
+  if (p.tipo === "termino") return textoPreguntaTermino(p.datos);
+  return textoPregunta(p.datos.dudosa, p.datos.anotoLoDemas);
+}
+
+// Manda la pregunta citando el mensaje que la originó y la deja esperando.
+// "origenId" es el mensaje tuyo: lo que se anote al responder se suma a él,
+// así "borra" citándolo borra todo junto.
+async function hacerPregunta(bot, chatId, citado, pregunta, origenId) {
   const ahora = Date.now();
   for (const [id, p] of bot.preguntas) if (ahora - p.cuando > PREGUNTA_TTL_MS) bot.preguntas.delete(id);
-  const enviado = await enviarMensaje(bot, chatId, { text: textoPregunta(dudosa, anotoLoDemas) }, { quoted: msg });
+  const enviado = await enviarMensaje(bot, chatId, { text: textoDePregunta(pregunta) }, citado ? { quoted: citado } : undefined);
   const id = enviado?.key?.id;
-  if (id) bot.preguntas.set(id, { chatId, dudosa, cuando: ahora });
+  if (id) bot.preguntas.set(id, { chatId, tipo: pregunta.tipo, datos: pregunta.datos, cuando: ahora, origenId: origenId || null });
+}
+
+async function preguntarDudosa(bot, chatId, msg, dudosa, anotoLoDemas) {
+  const pregunta =
+    dudosa.type === "dudosa_ref"
+      ? { tipo: "ref", datos: { entrada: dudosa, anotoLoDemas } }
+      : { tipo: "dudosa", datos: { dudosa, anotoLoDemas } };
+  await hacerPregunta(bot, chatId, msg, pregunta, msg.key?.id);
 }
 
 function contextoCitado(msg) {
@@ -300,10 +375,123 @@ function contextoCitado(msg) {
   return m.extendedTextMessage?.contextInfo || null;
 }
 
+// Cuántas opciones tiene cada pregunta (para avisar si responden otro número).
+function opcionesDe(p) {
+  if (p.tipo === "dudosa") return p.datos.dudosa.palabras ? 4 : 4;
+  if (p.tipo === "ref" || p.tipo === "abono") return 3;
+  if (p.tipo === "cual") return p.datos.opciones.length + 1;
+  if (p.tipo === "termino") return 2;
+  return 4;
+}
+
+// Resuelve la respuesta. Devuelve false si ese número no vale para esa
+// pregunta; lo que hay que avisar va a res.avisos.
+function resolverPregunta(p, n, res) {
+  const avisar = (texto, deshacer) => res.avisos.push({ texto, deshacer: deshacer || null });
+  const d = p.datos;
+
+  if (p.tipo === "dudosa") {
+    const dudosa = d.dudosa;
+    const descripcion = dudosa.palabras || dudosa.descripcion;
+    if (n === 1) {
+      avisar(`✅ Anoté ${formatSoles(dudosa.monto)} de ganancia (${descripcion}).`);
+      handleCashboxEntries([{ type: "ganancia", monto: dudosa.monto, descripcion }], null, res);
+    } else if (n === 2) {
+      avisar(`✅ Anoté ${formatSoles(dudosa.monto)} de gasto (${descripcion}).`);
+      handleCashboxEntries([{ type: "gasto", monto: dudosa.monto, descripcion }], null, res);
+    } else if (n === 3 && dudosa.palabras) {
+      referenceAccounts.addNombre(dudosa.palabras);
+      const cuenta = referenceAccounts.matchNombre(normalizeText(dudosa.palabras)) || dudosa.palabras.toLowerCase();
+      avisar(`✅ Anoté «${dudosa.descripcion}» en la cuenta ${dudosa.palabras}: no suma ni resta. Desde ahora reconozco esa cuenta sola.`);
+      handleCashboxEntries([{ type: "referencia", monto: dudosa.monto, cuenta, descripcion: dudosa.descripcion }], null, res);
+    } else if (n === 4) {
+      avisar("👍 Listo, no lo anoté.");
+    } else {
+      return false;
+    }
+    return true;
+  }
+
+  if (p.tipo === "ref") {
+    const e = d.entrada;
+    if (n === 1) {
+      avisar(`✅ Anoté ${formatSoles(e.monto)} de gasto (${e.descripcion}).`);
+      handleCashboxEntries([{ type: "gasto", monto: e.monto, descripcion: e.descripcion }], null, res);
+    } else if (n === 2) {
+      avisar(`📝 Lo anoté en «${e.cuenta}»: no suma ni resta.`);
+      handleCashboxEntries([{ type: "referencia", monto: e.monto, cuenta: e.cuenta, descripcion: e.original }], null, res);
+    } else if (n === 3) {
+      avisar("👍 Listo, no lo anoté.");
+    } else {
+      return false;
+    }
+    return true;
+  }
+
+  if (p.tipo === "cual") {
+    if (n === d.opciones.length + 1) {
+      avisar("👍 Listo: quedó solo el gasto, no marqué ningún pendiente.");
+      return true;
+    }
+    const o = d.opciones[n - 1];
+    if (!o) return false;
+    const a = reminders.analizarPara(o.id, d.descripcion, d.monto);
+    if (!a) {
+      avisar(`Ese pendiente ya no está. Quedó solo el gasto.`);
+      return true;
+    }
+    aplicarAnalisis(a, { monto: d.monto, gastoId: d.gastoId, descripcion: d.descripcion }, res);
+    if (a.tipo === "nada") {
+      const r = reminders.getAll().find((x) => x.id === o.id);
+      avisar(`«${o.label}» ya está pagado${r && r.pagadoHasta ? " hasta el " + fechaCorta(r.pagadoHasta) : ""}: no marqué nada, quedó solo el gasto.`);
+    }
+    return true;
+  }
+
+  if (p.tipo === "abono") {
+    const info = { monto: d.monto, registrado: false, gastoId: d.gastoId, origen: "grupo", vence: d.vence };
+    if (n === 1) {
+      const h = reminders.registrarAbono(d.reminderId, d.monto, info);
+      res.lotes.push(h.lote);
+      avisar(
+        h.completo
+          ? `✅ Con este abono completaste «${d.label}» (cuota del ${fechaCorta(h.vence)}).`
+          : `✅ Anoté el abono de ${formatSoles(d.monto)} a «${d.label}». Falta ${formatSoles(h.falta)} para completar la cuota del ${fechaCorta(h.vence)}.`,
+        { tipo: "lote", lote: h.lote }
+      );
+      if (h.prestamoSaldado) avisar(textoPrestamoSaldado(h.prestamoSaldado, d.label), { tipo: "lote", lote: h.lote });
+    } else if (n === 2) {
+      marcarDesdeGrupo(reminders.getById(d.reminderId), d.vence, 1, info, res, false);
+    } else if (n === 3) {
+      avisar("👍 Listo: quedó solo el gasto, no marqué ningún pendiente.");
+    } else {
+      return false;
+    }
+    return true;
+  }
+
+  if (p.tipo === "termino") {
+    if (n === 1) {
+      const t = reminders.terminarPendiente(d.reminderId);
+      avisar(`✅ Listo: «${t.label}» terminado. Ya no te aviso ni cuenta en tu meta.`, {
+        tipo: "termino",
+        reminderId: d.reminderId,
+        fechaFinAntes: t.fechaFinAntes,
+      });
+    } else if (n === 2) {
+      avisar(d.conMarca ? `👍 Listo: fue solo una cuota de «${d.label}», te sigo avisando.` : "👍 Listo, sigue igual.");
+    } else {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
 // Devuelve true si el mensaje era la respuesta a una pregunta del bot (y ya
 // se resolvió); false si es un mensaje normal.
 async function responderPregunta(bot, chatId, msg, rawText) {
-  const opcion = String(rawText || "").trim().match(/^([1-4])$/);
+  const opcion = String(rawText || "").trim().match(/^([1-9])$/);
   if (!opcion) return false;
 
   const citado = contextoCitado(msg);
@@ -328,41 +516,94 @@ async function responderPregunta(bot, chatId, msg, rawText) {
     return true;
   }
 
-  const { dudosa } = pendiente;
-  const descripcion = dudosa.palabras || dudosa.descripcion;
-  let respuesta;
-  let entrada = null;
-  if (opcion[1] === "1") {
-    entrada = { type: "ganancia", monto: dudosa.monto, descripcion };
-    respuesta = `✅ Anoté ${formatSoles(dudosa.monto)} de ganancia (${descripcion}).`;
-  } else if (opcion[1] === "2") {
-    entrada = { type: "gasto", monto: dudosa.monto, descripcion };
-    respuesta = `✅ Anoté ${formatSoles(dudosa.monto)} de gasto (${descripcion}).`;
-  } else if (opcion[1] === "3" && dudosa.palabras) {
-    referenceAccounts.addNombre(dudosa.palabras);
-    const cuenta = referenceAccounts.matchNombre(normalizeText(dudosa.palabras)) || dudosa.palabras.toLowerCase();
-    entrada = { type: "referencia", monto: dudosa.monto, cuenta, descripcion: dudosa.descripcion };
-    respuesta = `✅ Anoté «${dudosa.descripcion}» en la cuenta ${dudosa.palabras}: no suma ni resta. Desde ahora reconozco esa cuenta sola.`;
-  } else if (opcion[1] === "4") {
-    respuesta = "👍 Listo, no lo anoté.";
-  } else {
-    // Un 3 a una línea sin nombre de cuenta: no hay cuenta que anotar.
-    await enviarMensaje(bot, chatId, { text: "Esa línea no dice de qué cuenta es. Responde 1, 2 o 4." }, { quoted: msg });
+  const res = nuevoResultado();
+  let valida;
+  try {
+    valida = resolverPregunta(pendiente, Number(opcion[1]), res);
+  } catch (err) {
+    console.error("No se pudo resolver la respuesta:", err.message);
+    await enviarMensaje(bot, chatId, { text: "No pude hacerlo: " + err.message }, { quoted: msg });
+    return true;
+  }
+  if (!valida) {
+    await enviarMensaje(bot, chatId, { text: `Responde con un número de la lista (1 a ${opcionesDe(pendiente)}).` }, { quoted: msg });
     return true;
   }
 
   bot.preguntas.delete(id);
-  const avisos = entrada ? handleCashboxEntries([entrada], []) : [];
   try {
-    await bot.sock.sendMessage(chatId, { react: { text: "\u2705", key: msg.key } });
+    await bot.sock.sendMessage(chatId, { react: { text: "✅", key: msg.key } });
   } catch (err) {
     console.error("No se pudo reaccionar a la respuesta:", err.message);
   }
-  for (const texto of [respuesta, ...avisos]) {
+  await enviarResultado(bot, chatId, msg, res, pendiente.origenId);
+  return true;
+}
+
+// ---------- Deshacer desde WhatsApp (ver deshacerWhatsapp.js) ----------
+// "no" citando el aviso "✅ También marqué Junta como pagado" deshace esa
+// marca (lo anotado en la caja se queda). "borra" citando tu mensaje borra
+// lo que anotó en la caja y desmarca lo que haya marcado.
+const PALABRAS_DESHACER = /^(no|borra|borrar|borralo|deshacer|deshaz|deshazlo|anula|anular|anulalo|elimina|eliminar|eliminalo)$/;
+
+function deshacerDesdeWhatsapp(accion) {
+  if (accion.tipo === "lote") {
+    let h;
     try {
-      await enviarMensaje(bot, chatId, { text: texto });
+      h = reminders.deshacerPago(accion.lote);
     } catch (err) {
-      console.error("Error al confirmar la respuesta:", err.message);
+      return "Ese pago ya estaba deshecho.";
+    }
+    const cuota = h.deshechos[0]?.vences?.[0];
+    return h.deshechos.length > 1
+      ? `↩️ Listo: deshice ${h.deshechos.length} pagos de «${h.label}» (también los que vinieron después). Vuelve a estar pendiente. Lo anotado en la caja se queda.`
+      : `↩️ Listo: «${h.label}» vuelve a estar pendiente${cuota ? ` (cuota del ${fechaCorta(cuota)})` : ""}. Lo anotado en la caja se queda.`;
+  }
+  if (accion.tipo === "termino") {
+    const r = reminders.reabrirPendiente(accion.reminderId, accion.fechaFinAntes);
+    return r ? `↩️ Listo: «${r.label}» sigue activo, te sigo avisando.` : "Ese pendiente ya no está.";
+  }
+  if (accion.tipo === "mensaje") {
+    const desmarcados = [];
+    for (const lote of [...(accion.lotes || [])].reverse()) {
+      try {
+        desmarcados.push(reminders.deshacerPago(lote).label);
+      } catch (err) {
+        // ya se había deshecho
+      }
+    }
+    const borrados = [];
+    for (const id of accion.movimientos || []) {
+      const m = cashbox.getMovimientos().find((x) => x.id === id);
+      if (m && cashbox.removeMovimientoPorId(id)) borrados.push(`${formatSoles(m.monto)} «${m.descripcion}»`);
+    }
+    if (!borrados.length && !desmarcados.length) return "No quedaba nada de ese mensaje para borrar.";
+    let texto = "↩️ Listo:";
+    if (borrados.length) texto += ` borré de la caja ${borrados.join(", ")}.`;
+    if (desmarcados.length) texto += ` ${[...new Set(desmarcados)].map((l) => `«${l}»`).join(", ")} vuelve a estar pendiente.`;
+    return texto;
+  }
+  return null;
+}
+
+async function responderDeshacer(bot, chatId, msg, rawText) {
+  const palabra = normalizeText(String(rawText || "")).replace(/[^a-z ]/g, "").trim();
+  if (!PALABRAS_DESHACER.test(palabra)) return false;
+  const id = contextoCitado(msg)?.stanzaId;
+  const accion = id ? deshacerWhatsapp.obtener(id) : null;
+  if (!accion) return false;
+  let texto;
+  try {
+    texto = deshacerDesdeWhatsapp(accion);
+  } catch (err) {
+    texto = "No pude deshacerlo: " + err.message;
+  }
+  deshacerWhatsapp.quitar(id);
+  if (texto) {
+    try {
+      await enviarMensaje(bot, chatId, { text: texto }, { quoted: msg });
+    } catch (err) {
+      console.error("No se pudo confirmar el deshacer:", err.message);
     }
   }
   return true;
@@ -791,16 +1032,23 @@ function responderConsultaFinanciera(rawText) {
 // pendientes que se marcaron solos); el que llama se encarga de enviarlos.
 // idsCreados (opcional): se le empujan los ids de los movimientos de caja
 // que se van creando, para poder colgarles la foto de la boleta despues.
-function handleCashboxEntries(entradas, idsCreados) {
-  const anotarId = (id) => { if (id && Array.isArray(idsCreados)) idsCreados.push(id); };
-  const avisos = [];
+// "res" (opcional, ver nuevoResultado): además de los avisos, junta las
+// preguntas que hay que hacer y qué se creó/marcó, para poder deshacerlo
+// desde WhatsApp. Sin "res" devuelve los avisos como siempre.
+function handleCashboxEntries(entradas, idsCreados, res = nuevoResultado()) {
+  const anotarId = (id) => {
+    if (!id) return;
+    if (Array.isArray(idsCreados)) idsCreados.push(id);
+    res.movimientos.push(id);
+  };
+  const avisar = (texto, deshacer) => res.avisos.push({ texto, deshacer: deshacer || null });
   entradas.forEach((entrada) => {
     // Si hubo que corregir un dedazo, se dice. Lo que el bot adivina
     // nunca puede quedar callado: si adivinó mal, tienes que poder verlo.
     if (entrada.correccion) {
-      avisos.push(
-        "\u270F\uFE0F Escribiste \"" + entrada.correccion.escribiste + "\" y lo tomé como \"" +
-          entrada.correccion.quisiste + "\".\nSi no era eso, bórralo desde el panel."
+      avisar(
+        "✏️ Escribiste \"" + entrada.correccion.escribiste + "\" y lo tomé como \"" +
+          entrada.correccion.quisiste + "\".\nSi no era eso, responde \"borra\" citando tu mensaje."
       );
     }
     if (entrada.type === "gasto") {
@@ -808,36 +1056,10 @@ function handleCashboxEntries(entradas, idsCreados) {
       anotarId(gastoId);
       // Si ese gasto corresponde a un pago pendiente, se marca solo: así da
       // igual anotarlo acá o tocar "Ya pagué" en el panel, los dos lados
-      // quedan sincronizados.
-      const encontrado = reminders.buscarPendientePorGasto(entrada.descripcion, entrada.monto);
-      // "menos 300 junta" con una Junta de S/ 100: son 3 cuotas pagadas de
-      // una, no una sola.
-      const cuotas = encontrado ? reminders.cuotasQueCubre(encontrado.reminder, entrada.monto) : 1;
-      if (encontrado && cuotas > 1) {
-        const r = reminders.adelantarPagos(encontrado.reminder.id, cuotas, {
-          monto: entrada.monto,
-          registrado: false, // el gasto ya quedó registrado en la línea de arriba
-          gastoId,
-          origen: "grupo",
-        });
-        const fechas = r.ciclos.map((f) => f.slice(8, 10) + "/" + f.slice(5, 7));
-        avisos.push(
-          `✅ También marqué ${r.ciclos.length} cuotas de "${encontrado.reminder.label}" como pagadas ` +
-            `(${fechas.slice(0, -1).join(", ")} y ${fechas[fechas.length - 1]}).` +
-            (r.siguiente ? `\nNo te vuelvo a avisar hasta el ${r.siguiente.slice(8, 10)}/${r.siguiente.slice(5, 7)}.` : "")
-        );
-      } else if (encontrado) {
-        reminders.marcarPagado(encontrado.reminder.id, {
-          monto: entrada.monto,
-          registrado: false, // el gasto ya quedó registrado en la línea de arriba
-          gastoId,
-          origen: "grupo",
-          vence: encontrado.vence,
-        });
-        avisos.push(
-          `✅ También marqué "${encontrado.reminder.label}" como pagado.\nNo te vuelvo a avisar hasta el próximo vencimiento.`
-        );
-      }
+      // quedan sincronizados. Si hay dudas (dos parecidos, o pagó menos que
+      // la cuota), se pregunta.
+      const analisis = reminders.analizarGasto(entrada.descripcion, entrada.monto);
+      if (analisis) aplicarAnalisis(analisis, { monto: entrada.monto, gastoId, descripcion: entrada.descripcion }, res);
     } else if (entrada.type === "caja") {
       cashbox.setCaja(entrada.monto);
     } else if (entrada.type === "custodia_guardo") {
@@ -856,7 +1078,7 @@ function handleCashboxEntries(entradas, idsCreados) {
       shortfalls.addFaltante(entrada.monto, entrada.descripcion, movimientoId);
     } else if (entrada.type === "referencia") {
       referenceAccounts.addEntrada(entrada.cuenta, entrada.monto, entrada.descripcion);
-    } else if (entrada.type === "dudosa") {
+    } else if (entrada.type === "dudosa" || entrada.type === "dudosa_ref") {
       // No se anota: el bot pregunta qué es (ver responderPregunta).
     } else {
       const movimientoId = cashbox.addGanancia(entrada.monto, entrada.descripcion);
@@ -867,14 +1089,110 @@ function handleCashboxEntries(entradas, idsCreados) {
       if (prestamos.esPrestamo(entrada.descripcion)) {
         const label = prestamos.nombreDesdeDescripcion(entrada.descripcion, prestamos.getPalabras());
         const p = prestamos.abrirOSumar({ label, recibido: entrada.monto, movimientoId });
-        avisos.push(
-          "\uD83C\uDFE6 Anoté que le debes S/ " + p.saldo + " a " + p.label + ".\n" +
+        avisar(
+          "🏦 Anoté que le debes S/ " + p.saldo + " a " + p.label + ".\n" +
             "Si te cobran interés, corrige el total a devolver en el panel (Registros → Lo que debo)."
         );
       }
     }
   });
-  return avisos;
+  return res.avisos.map((a) => a.texto);
+}
+
+// Lo que hizo un mensaje (o una respuesta): avisos para el grupo (con lo que
+// se puede deshacer citándolos), preguntas pendientes, y los movimientos y
+// pagos que creó (para "borra" citando el mensaje).
+function nuevoResultado() {
+  return { avisos: [], preguntas: [], movimientos: [], lotes: [] };
+}
+
+function textoPrestamoSaldado(prestamo, label) {
+  return `🎉 ¡Terminaste de pagar ${prestamo}! Ya no te aviso de «${label}» ni cuenta en tu meta.\nSi no era así, responde "no" citando este mensaje.`;
+}
+
+// Marca el pendiente con lo que se escribió en el grupo (una o varias
+// cuotas) y avisa. Si con ese pago el préstamo quedó en cero, el pendiente
+// se terminó solo; si no, y pagó mucho o dijo "total", pregunta si terminó.
+function marcarDesdeGrupo(r, vence, cuotas, info, res, preguntarTermino) {
+  if (!r) return;
+  const avisar = (texto, deshacer) => res.avisos.push({ texto, deshacer: deshacer || null });
+  const base = { monto: info.monto, registrado: false, gastoId: info.gastoId, origen: "grupo" };
+  let hecho;
+  if (cuotas > 1) {
+    hecho = reminders.adelantarPagos(r.id, cuotas, base);
+    const fechas = hecho.ciclos.map(fechaCorta);
+    avisar(
+      `✅ También marqué ${hecho.ciclos.length} cuotas de "${r.label}" como pagadas ` +
+        `(${fechas.slice(0, -1).join(", ")} y ${fechas[fechas.length - 1]}).` +
+        (hecho.siguiente ? `\nNo te vuelvo a avisar hasta el ${fechaCorta(hecho.siguiente)}.` : "") +
+        `\nSi no era de "${r.label}", responde "no" citando este mensaje.`,
+      { tipo: "lote", lote: hecho.lote }
+    );
+  } else {
+    hecho = reminders.marcarPagado(r.id, { ...base, vence });
+    avisar(
+      `✅ También marqué "${r.label}" como pagado.\nNo te vuelvo a avisar hasta el próximo vencimiento.` +
+        `\nSi no era de "${r.label}", responde "no" citando este mensaje.`,
+      { tipo: "lote", lote: hecho.lote }
+    );
+  }
+  if (hecho.lote) res.lotes.push(hecho.lote);
+  if (hecho.prestamoSaldado) {
+    avisar(textoPrestamoSaldado(hecho.prestamoSaldado, r.label), { tipo: "lote", lote: hecho.lote });
+  } else if (preguntarTermino) {
+    res.preguntas.push({
+      tipo: "termino",
+      datos: { reminderId: r.id, label: r.label, monto: info.monto, cuota: r.monto, conMarca: true },
+    });
+  }
+}
+
+// Lo que dijo reminders.analizarGasto/analizarPara: marcar, o preguntar.
+function aplicarAnalisis(a, info, res) {
+  if (a.tipo === "marcar") {
+    marcarDesdeGrupo(a.reminder, a.vence, a.cuotas, info, res, a.preguntarTermino);
+  } else if (a.tipo === "cual") {
+    res.preguntas.push({
+      tipo: "cual",
+      datos: {
+        descripcion: info.descripcion,
+        monto: info.monto,
+        gastoId: info.gastoId,
+        opciones: a.candidatos.map((c) => ({ id: c.reminder.id, label: c.reminder.label, monto: reminders.deudaDe(c.reminder) })),
+      },
+    });
+  } else if (a.tipo === "abono") {
+    res.preguntas.push({
+      tipo: "abono",
+      datos: { reminderId: a.reminder.id, label: a.reminder.label, monto: info.monto, debe: a.debe, vence: a.vence, gastoId: info.gastoId },
+    });
+  } else if (a.tipo === "termino") {
+    res.preguntas.push({
+      tipo: "termino",
+      datos: { reminderId: a.reminder.id, label: a.reminder.label, monto: info.monto, cuota: a.reminder.monto, conMarca: false },
+    });
+  }
+}
+
+// Manda los avisos (recordando cuáles se pueden deshacer citándolos), hace
+// las preguntas, y anota qué creó el mensaje "origenId" para "borra".
+async function enviarResultado(bot, chatId, citado, res, origenId) {
+  for (const a of res.avisos) {
+    try {
+      const enviado = await enviarMensaje(bot, chatId, { text: a.texto });
+      if (a.deshacer && enviado?.key?.id) deshacerWhatsapp.guardar(enviado.key.id, a.deshacer);
+    } catch (err) {
+      console.error("Error al mandar un aviso:", err.message);
+    }
+  }
+  for (const p of res.preguntas) {
+    try {
+      await hacerPregunta(bot, chatId, citado, p, origenId);
+    } catch (err) {
+      console.error("No se pudo hacer una pregunta:", err.message);
+    }
+  }
+  if (origenId) deshacerWhatsapp.sumarAMensaje(origenId, res.movimientos, res.lotes);
 }
 
 // ---------- Estado y conexión ----------
@@ -1354,7 +1672,7 @@ async function checkMorningSchedule(bot) {
   const cuenta = users.getById(bot.userId);
   const saludo = cuenta && cuenta.nombre ? ", " + cuenta.nombre : "";
 
-  let texto = `☀️ Buenos días${saludo}.\n\n` + textoCierreMes(metas);
+  let texto = `☀️ Buenos días${saludo}.\n\n` + textoCierreMes(metas) + textoPagosDelDia();
 
   // La meta de producción solo si la configuró: si no, era una línea que
   // solo decía que no había nada.
@@ -1392,9 +1710,58 @@ setInterval(() => {
     contexto.correrComo(bot.userId, () => {
       checkCashboxSchedule(bot).catch((err) => console.error(`[${bot.userId}] checkCashboxSchedule:`, err.message));
       checkMorningSchedule(bot).catch((err) => console.error(`[${bot.userId}] checkMorningSchedule:`, err.message));
+      checkNightSchedule(bot).catch((err) => console.error(`[${bot.userId}] checkNightSchedule:`, err.message));
     });
   });
 }, 30000);
+
+// ---------- Los pagos del día en el "buenos días" ----------
+// Lo atrasado, lo que vence hoy y lo de mañana, para verlo en WhatsApp sin
+// abrir la app. "" si no hay nada. Con abonos, lo que falta.
+function textoPagosDelDia() {
+  const hoy = businessDay.businessDayLabel();
+  const manana = businessDay.addDays(hoy, 1);
+  const lista = reminders.getPagosEnRango(1);
+  const linea = (items) => items.map((p) => `${p.label} ${formatSoles(p.monto)}`).join(" · ");
+  const atrasados = lista.filter((p) => p.fecha < hoy);
+  const deHoy = lista.filter((p) => p.fecha === hoy);
+  const deManana = lista.filter((p) => p.fecha === manana);
+  if (!atrasados.length && !deHoy.length && !deManana.length) return "";
+  let texto = "\n\n📌 Pagos";
+  if (atrasados.length) texto += `\n⚠️ Atrasado: ${linea(atrasados)}`;
+  if (deHoy.length) texto += `\n🔴 Hoy vence: ${linea(deHoy)}`;
+  if (deManana.length) texto += `\n🟡 Mañana: ${linea(deManana)}`;
+  return texto;
+}
+
+// ---------- Aviso de las 10 pm si no anotó ganancias ----------
+// Un día de trabajo (no libre) sin ninguna ganancia anotada a las 10 pm:
+// casi siempre es que se olvidó. Una vez por día, y se apaga en Ajustes.
+const HORA_AVISO_NOCHE = 22;
+const TEXTO_AVISO_NOCHE = "🌙 Hoy no anotaste ganancias. Si trabajaste, escríbelas antes del cierre de las 3 am.";
+
+function hayQueAvisarSinGanancias(hoyLabel) {
+  if (!chatConfig.getConfig().avisoSinGanancias) return false;
+  if (diasLibres.esLibre(hoyLabel)) return false;
+  return !cashbox.getMovimientos().some((m) => m.fecha === hoyLabel && m.tipo === "ganancia");
+}
+
+async function checkNightSchedule(bot) {
+  if (!bot.sock || !bot.connected) return;
+  const now = businessDay.peruAhora();
+  if (now.getHours() !== HORA_AVISO_NOCHE || now.getMinutes() > 5) return;
+  const hoyLabel = businessDay.businessDayLabel();
+  if (bot.lastNightMessageLabel === hoyLabel) return;
+  bot.lastNightMessageLabel = hoyLabel;
+  if (!hayQueAvisarSinGanancias(hoyLabel)) return;
+  const chatId = chatDeCaja(bot);
+  if (!chatId) return;
+  try {
+    await enviarMensaje(bot, chatId, { text: TEXTO_AVISO_NOCHE });
+  } catch (err) {
+    console.error("Error al mandar el aviso de las 10 pm:", err.message);
+  }
+}
 
 // ---------- Recordatorios de pagos: notificación diaria de las 8am ----------
 // Independiente de WhatsApp: cada tanto revisa si hay pagos pendientes y, una
@@ -1658,20 +2025,26 @@ async function procesarMensajes(bot, messages) {
       }
 
       if (await responderPregunta(bot, chatId, msg, rawText)) continue;
+      if (await responderDeshacer(bot, chatId, msg, rawText)) continue;
 
       const entradas = parseCashboxMessage(rawText);
       if (entradas.length > 0) {
-        const dudosas = entradas.filter((e) => e.type === "dudosa");
-        const normales = entradas.filter((e) => e.type !== "dudosa");
+        const dudosas = entradas.filter((e) => e.type === "dudosa" || e.type === "dudosa_ref");
+        const normales = entradas.filter((e) => e.type !== "dudosa" && e.type !== "dudosa_ref");
         const idsCreados = [];
-        const avisos = normales.length ? handleCashboxEntries(normales, idsCreados) : [];
+        const res = nuevoResultado();
+        if (normales.length) handleCashboxEntries(normales, idsCreados, res);
         if (normales.length) await guardarRecibo(bot, msg, idsCreados);
         // Un visto bueno en el mensaje, como en el grupo de precios: sin
         // llenar el chat de respuestas, pero dejando claro qué entró. Si
         // una línea no tiene palomita, no se anotó. Con una línea que no
-        // se entendió va 🤔, y abajo la pregunta.
+        // se entendió (o algo que preguntar) va 🤔, y abajo la pregunta. Si
+        // todo fue a Anotaciones (no suma ni resta) va 📝: antes también
+        // era ✅ y parecía que había entrado a la caja.
+        const soloAnotaciones = normales.length > 0 && normales.every((e) => e.type === "referencia");
+        const reaccion = dudosas.length || res.preguntas.length ? "\uD83E\uDD14" : soloAnotaciones ? "\uD83D\uDCDD" : "\u2705";
         try {
-          await bot.sock.sendMessage(chatId, { react: { text: dudosas.length ? "\uD83E\uDD14" : "\u2705", key: msg.key } });
+          await bot.sock.sendMessage(chatId, { react: { text: reaccion, key: msg.key } });
         } catch (err) {
           console.error("No se pudo reaccionar al movimiento anotado:", err.message);
         }
@@ -1682,13 +2055,7 @@ async function procesarMensajes(bot, messages) {
             console.error("No se pudo preguntar por una línea:", err.message);
           }
         }
-        for (const aviso of avisos) {
-          try {
-            await enviarMensaje(bot, chatId, { text: aviso });
-          } catch (err) {
-            console.error("Error al avisar que se marcó un pago:", err.message);
-          }
-        }
+        await enviarResultado(bot, chatId, msg, res, msg.key?.id);
       }
     }
   }
@@ -1767,4 +2134,6 @@ module.exports = {
   textoCierreMes,
   responderConsultaFinanciera,
   handleCashboxEntries,
+  textoPagosDelDia,
+  hayQueAvisarSinGanancias,
 };

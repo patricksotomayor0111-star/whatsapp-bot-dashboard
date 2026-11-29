@@ -16,16 +16,27 @@ const YO_MISMO = "__yo__";
 
 const almacen = crearAlmacen("chat-config-data.json", function (parsed) {
   try {
-    return { chatCaja: parsed.chatCaja || null, chatPrecios: parsed.chatPrecios || null, tutorialVisto: Boolean(parsed.tutorialVisto) };
+    return {
+      chatCaja: parsed.chatCaja || null,
+      chatPrecios: parsed.chatPrecios || null,
+      tutorialVisto: Boolean(parsed.tutorialVisto),
+      // Aviso de las 10 pm si en un día de trabajo no anotó ganancias.
+      avisoSinGanancias: parsed.avisoSinGanancias !== false,
+    };
   } catch (err) {
-    return { chatCaja: null, chatPrecios: null, tutorialVisto: false };
+    return { chatCaja: null, chatPrecios: null, tutorialVisto: false, avisoSinGanancias: true };
   }
 });
 const datos = almacen.datos;
 const save = almacen.guardar;
 
 function getConfig() {
-  return { chatCaja: datos().chatCaja, chatPrecios: datos().chatPrecios, tutorialVisto: datos().tutorialVisto };
+  return {
+    chatCaja: datos().chatCaja,
+    chatPrecios: datos().chatPrecios,
+    tutorialVisto: datos().tutorialVisto,
+    avisoSinGanancias: datos().avisoSinGanancias !== false,
+  };
 }
 
 // El tutorial de bienvenida se muestra una sola vez por cuenta.
@@ -44,4 +55,10 @@ function setChatPrecios(chatId) {
   save();
 }
 
-module.exports = { YO_MISMO, getConfig, setChatCaja, setChatPrecios, marcarTutorialVisto };
+function setAvisoSinGanancias(valor) {
+  datos().avisoSinGanancias = Boolean(valor);
+  save();
+  return datos().avisoSinGanancias;
+}
+
+module.exports = { YO_MISMO, getConfig, setChatCaja, setChatPrecios, marcarTutorialVisto, setAvisoSinGanancias };

@@ -332,6 +332,7 @@ app.get("/api/bot/chats", (req, res) => {
 app.post("/api/bot/chats", (req, res) => {
   if (req.body?.chatCaja !== undefined) chatConfig.setChatCaja(req.body.chatCaja);
   if (req.body?.chatPrecios !== undefined) chatConfig.setChatPrecios(req.body.chatPrecios);
+  if (req.body?.avisoSinGanancias !== undefined) chatConfig.setAvisoSinGanancias(req.body.avisoSinGanancias);
   res.json({ ok: true, ...chatConfig.getConfig() });
 });
 
@@ -1661,27 +1662,50 @@ app.post("/api/reminders/:id/pagado", (req, res) => {
     if (!recordatorio) return res.status(404).json({ error: "Recordatorio inexistente." });
 
     const montoNum = Number(req.body?.monto);
-    const monto = Number.isFinite(montoNum) && montoNum > 0 ? montoNum : recordatorio.monto;
+    const monto = Number.isFinite(montoNum) && montoNum > 0 ? montoNum : reminders.deudaDe(recordatorio);
+    // "abono": pagó una parte, la cuota sigue pendiente por lo que falta.
+    // "terminar": con este pago terminó de pagarlo (ya no avisa).
+    const abono = req.body?.abono === true;
+    const terminar = req.body?.terminar === true;
 
     const { gastoExistente, respuesta } = decidirGastoDelPago(req, monto);
     if (respuesta) return res.status(respuesta.status).json(respuesta.body);
     const registrado = !gastoExistente;
     const gastoId = registrado ? cashbox.addGasto(monto, recordatorio.label) : gastoExistente.id;
 
-    reminders.marcarPagado(req.params.id, {
+    const info = {
       monto,
       registrado,
       gastoExistente: gastoExistente ? gastoExistente.descripcion || "" : null,
       gastoId,
       origen: "panel",
-    });
+    };
+    let detalle = "";
+    let hecho;
+    if (abono) {
+      hecho = reminders.registrarAbono(req.params.id, monto, info);
+      detalle = hecho.completo
+        ? `Con este abono completaste la cuota del ${listaFechas([hecho.vence])}.`
+        : `Fue un abono: falta ${formatSoles(hecho.falta)} para completar la cuota del ${listaFechas([hecho.vence])}.`;
+    } else {
+      hecho = reminders.marcarPagado(req.params.id, info);
+    }
+    let terminado = Boolean(hecho.prestamoSaldado);
+    if (terminar && !terminado) {
+      reminders.terminarPendiente(req.params.id);
+      terminado = true;
+    }
+    if (terminado) detalle += (detalle ? "\n" : "") + `🎉 Terminaste de pagar "${recordatorio.label}": ya no te aviso ni cuenta en tu meta.`;
 
-    const aviso = registrado
-      ? `✅ Marcaste "${recordatorio.label}" como pagado desde el panel.\n📉 Registré el gasto por ${formatSoles(monto)}.\nNo hace falta que lo escribas acá.`
-      : `✅ Marcaste "${recordatorio.label}" como pagado desde el panel.\nMe confirmaste que ya estaba anotado (${describirGasto(gastoExistente)}), así que no registré nada para no duplicarlo.`;
+    const que = abono ? `un abono a "${recordatorio.label}"` : `"${recordatorio.label}" como pagado`;
+    const aviso =
+      (registrado
+        ? `✅ Marcaste ${que} desde el panel.\n📉 Registré el gasto por ${formatSoles(monto)}.\nNo hace falta que lo escribas acá.`
+        : `✅ Marcaste ${que} desde el panel.\nMe confirmaste que ya estaba anotado (${describirGasto(gastoExistente)}), así que no registré nada para no duplicarlo.`) +
+      (detalle ? "\n" + detalle : "");
     avisarAlGrupo(req.userId, aviso).catch((err) => console.error("No se pudo avisar al grupo:", err.message));
 
-    res.json({ ok: true, registrado, gastoExistente });
+    res.json({ ok: true, registrado, gastoExistente, abono: abono ? { falta: hecho.falta, completo: hecho.completo } : null, terminado });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

@@ -353,6 +353,8 @@ const chatConfigCard = document.getElementById("chatConfigCard");
 const chatCajaSelect = document.getElementById("chatCajaSelect");
 const chatConfigHint = document.getElementById("chatConfigHint");
 
+const avisoSinGananciasCheck = document.getElementById("avisoSinGananciasCheck");
+
 async function fetchChatConfig() {
   let data;
   try {
@@ -360,6 +362,7 @@ async function fetchChatConfig() {
   } catch (err) {
     return;
   }
+  if (avisoSinGananciasCheck) avisoSinGananciasCheck.checked = data.avisoSinGanancias !== false;
 
   const chats = data.chats || [];
   // Sin WhatsApp vinculado todavía no hay chats que ofrecer: no tiene
@@ -385,6 +388,16 @@ async function fetchChatConfig() {
   chatConfigHint.textContent = elegido
     ? `Escribe en "${elegido.nombre}" y se registra solo.`
     : "Ahora mismo el bot busca un grupo llamado GANANCIAS. Puedes elegir otro chat acá.";
+}
+
+if (avisoSinGananciasCheck) {
+  avisoSinGananciasCheck.addEventListener("change", async () => {
+    await fetch("/api/bot/chats", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ avisoSinGanancias: avisoSinGananciasCheck.checked }),
+    });
+  });
 }
 
 chatCajaSelect.addEventListener("change", async () => {
@@ -717,6 +730,8 @@ async function renderReminders() {
     // Si tiene final, se dice: es la diferencia entre "esto sigue" y
     // "esto ya se acabó".
     if (r.fechaFin && !r.termino) estado += ` · hasta ${fmtFecha(r.fechaFin)}`;
+    // Pago a medias: lo abonado y lo que falta de esa cuota.
+    if (r.abono && !r.termino) estado += ` · abonaste ${formatSoles(r.abono.pagado)}, falta ${formatSoles(r.abono.falta)}`;
 
     const top = document.createElement("div");
     top.className = "flex items-start justify-between gap-2";
@@ -736,16 +751,34 @@ async function renderReminders() {
       btnPay.addEventListener("click", async () => {
         // Se pregunta el monto real porque algunos pagos varían mes a mes
         // (luz, agua): el configurado va como valor por defecto.
-        const montoStr = prompt(`¿Cuánto pagaste de ${r.label}?`, r.monto);
+        // Si ya abonó parte, se propone lo que falta.
+        const debe = r.abono ? r.abono.falta : r.monto;
+        const montoStr = prompt(`¿Cuánto pagaste de ${r.label}?`, debe);
         if (montoStr === null) return;
         const monto = parseFloat(montoStr);
         if (!Number.isFinite(monto) || monto <= 0) return;
+        // Pagó bastante menos: ¿fue un abono? Pagó mucho más que la cuota:
+        // ¿terminó de pagarlo? (ver reminders.registrarAbono / terminarPendiente)
+        const pagoExtra = {};
+        const cuotasJustas = r.monto > 0 && Math.abs(monto / r.monto - Math.round(monto / r.monto)) * r.monto <= 1;
+        if (debe > 0 && monto < debe * 0.85) {
+          const falta = Math.round((debe - monto) * 100) / 100;
+          pagoExtra.abono = confirm(
+            `Pagaste ${formatSoles(monto)} y lo que toca es ${formatSoles(debe)}.\n\n¿Fue un abono? (falta ${formatSoles(falta)})\n\n` +
+              "Aceptar: sí, fue un abono (sigue pendiente por lo que falta).\nCancelar: pagué completo (vino menos)."
+          );
+        } else if (r.tipo !== "unica" && r.monto > 0 && monto >= r.monto * 1.5 && !cuotasJustas) {
+          pagoExtra.terminar = confirm(
+            `Pagaste ${formatSoles(monto)} y la cuota es ${formatSoles(r.monto)}.\n\n¿Con esto terminaste de pagar "${r.label}"?\n\n` +
+              "Aceptar: sí, ya no me avises.\nCancelar: no, fue solo una cuota."
+          );
+        }
         btnPay.disabled = true;
         const enviar = async (extra) => {
           const res = await fetch(`/api/reminders/${encodeURIComponent(r.id)}/pagado`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ monto, ...extra }),
+            body: JSON.stringify({ monto, ...pagoExtra, ...extra }),
           });
           const d = await res.json();
           if (!res.ok) throw new Error(d.error || "No se pudo guardar.");
@@ -767,10 +800,13 @@ async function renderReminders() {
           btnPay.disabled = false;
           return;
         }
+        let extraTexto = "";
+        if (data.abono && !data.abono.completo) extraTexto += `\nFue un abono: falta ${formatSoles(data.abono.falta)}.`;
+        if (data.terminado) extraTexto += `\n🎉 Terminaste de pagar "${r.label}": ya no te aviso.`;
         if (data.registrado) {
-          alert(`Registré el gasto de ${r.label} por S/ ${monto} en la caja.`);
+          alert(`Registré el gasto de ${r.label} por S/ ${monto} en la caja.${extraTexto}`);
         } else if (data.gastoExistente) {
-          alert(`Listo: quedó como pagado con el gasto que ya estaba ("${data.gastoExistente.descripcion || "sin descripción"}"), no lo dupliqué.`);
+          alert(`Listo: quedó como pagado con el gasto que ya estaba ("${data.gastoExistente.descripcion || "sin descripción"}"), no lo dupliqué.${extraTexto}`);
         }
         renderReminders();
         renderHistorialPagos();
@@ -1179,6 +1215,7 @@ function textoDetallePago(p) {
   else base = `ya estaba registrado${p.gastoExistente ? ` como "${p.gastoExistente}"` : ""}`;
   const cuota = p.vence ? `cuota del ${fmtFecha(p.vence)}` : "";
   const extra = [];
+  if (p.abono) extra.push("abono (pago a medias)");
   if (p.adelantado) extra.push("pagada por adelantado");
   if (p.cuotasLote > 1) extra.push(`parte de un pago de ${p.cuotasLote} cuotas por ${formatSoles(p.montoLote)}`);
   return [cuota, ...extra, base].filter(Boolean).join(" · ");
@@ -1600,6 +1637,7 @@ const financeTabButtons = document.querySelectorAll(".finance-tab-btn");
 const financeTabPanels = document.querySelectorAll(".finance-tab-panel");
 
 function showFinanceTab(tabId) {
+  if (typeof contarUsoSeccion === "function") contarUsoSeccion(tabId);
   financeTabButtons.forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.financeTab === tabId);
   });
@@ -5838,7 +5876,10 @@ const GUIA = [
           ["Si ya lo escribiste en el grupo", "No lo duplica: lo detecta y solo marca el pendiente."],
           ["Montos que cambian", "Al marcar te pregunta cuánto pagaste. La luz y el agua no siempre son igual."],
           ["Deshacer un pago", "En \"Pagos que marcaste\", cada pago tiene su botón Deshacer, en cualquier momento. La cuota vuelve a quedar pendiente."],
-          ["Dos pagos parecidos", "Si tienes dos juntas (una de S/ 100 y otra de S/ 50), \"menos 50 junta\" marca la de 50: gana la que coincide en monto."],
+          ["Dos pagos parecidos", "Si tienes dos juntas (una de S/ 100 y otra de S/ 50), \"menos 50 junta\" marca la de 50: gana la que coincide en monto. Si no se puede saber, el bot te pregunta de cuál es."],
+          ["Pagos a medias", "Si pagas menos de la cuota (S/ 50 de S/ 100), te pregunta si fue un abono: la cuota sigue pendiente por lo que falta."],
+          ["Préstamo terminado", "Si con un pago el préstamo queda en cero, el pendiente se termina solo. Si pagas mucho o escribes \"total\" o \"cancelado\", te pregunta si terminaste."],
+          ["Deshacer desde WhatsApp", "Responde \"no\" citando el aviso \"✅ También marqué...\" y se desmarca. \"borra\" citando tu mensaje borra lo que anotó."],
         ],
       },
       {
@@ -6806,9 +6847,96 @@ const DESTINOS = [
 
 const todoPanel = document.getElementById("financeTabTodo");
 let todoArmado = false;
+let favoritasCont = null;
+
+// ---------- Las que más usas ----------
+// Con 20 secciones, las que se usan seguido quedaban perdidas en la lista.
+// Se cuenta cuántas veces se abre cada una en este celular y arriba de
+// "Todo" salen las 4 más usadas. El Resumen no cuenta: ya está en la barra.
+const USO_SECCIONES_KEY = "mora-uso-secciones";
+const NO_CUENTAN_USO = new Set(["financeTabTodo", "financeTabResumen"]);
+
+function leerUsoSecciones() {
+  try {
+    return JSON.parse(localStorage.getItem(USO_SECCIONES_KEY) || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+
+function contarUsoSeccion(clave) {
+  try {
+    // Dentro del try: al arrancar la app se abre un panel antes de que esta
+    // parte del archivo termine de cargar.
+    if (!clave || NO_CUENTAN_USO.has(clave)) return;
+    const uso = leerUsoSecciones();
+    uso[clave] = (uso[clave] || 0) + 1;
+    localStorage.setItem(USO_SECCIONES_KEY, JSON.stringify(uso));
+  } catch {
+    // sin almacenamiento (modo privado): no hay favoritas, y nada se rompe
+  }
+}
+
+function seccionesFavoritas() {
+  const uso = leerUsoSecciones();
+  const clave = (d) => d.panel || d.overlay;
+  return DESTINOS.filter((d) => !NO_CUENTAN_USO.has(clave(d)) && (uso[clave(d)] || 0) >= 2)
+    .sort((a, b) => (uso[clave(b)] || 0) - (uso[clave(a)] || 0))
+    .slice(0, 4);
+}
+
+function abrirDestino(d) {
+  if (d.panel) {
+    irAPanel(d.panel);
+    return;
+  }
+  const disparador = document.getElementById(d.overlay);
+  if (disparador) disparador.click();
+}
+
+function pintarFavoritas() {
+  if (!favoritasCont) return;
+  const lista = seccionesFavoritas();
+  favoritasCont.innerHTML = "";
+  favoritasCont.classList.toggle("hidden", lista.length === 0);
+  if (!lista.length) return;
+  const t = document.createElement("p");
+  t.className = "text-xs font-bold text-slate-500 px-1";
+  t.textContent = "⭐ Las que más usas";
+  favoritasCont.appendChild(t);
+  const grilla = document.createElement("div");
+  grilla.className = "grid grid-cols-2 gap-2 mt-1.5";
+  lista.forEach((d) => {
+    const b = document.createElement("button");
+    b.className =
+      "flex items-center gap-2 text-left rounded-2xl bg-white border border-slate-100 px-3 py-2.5 active:scale-[0.98] transition-all min-w-0";
+    const ic = document.createElement("span");
+    ic.className = "text-lg shrink-0";
+    ic.textContent = d.icono;
+    const n = document.createElement("span");
+    n.className = "text-sm font-bold text-slate-800 truncate";
+    n.textContent = d.nombre;
+    b.appendChild(ic);
+    b.appendChild(n);
+    b.addEventListener("click", () => abrirDestino(d));
+    grilla.appendChild(b);
+  });
+  favoritasCont.appendChild(grilla);
+}
+
+// Las ventanas que se abren con un botón (Pendientes, Mi cuenta) también cuentan.
+DESTINOS.filter((d) => d.overlay).forEach((d) => {
+  const boton = document.getElementById(d.overlay);
+  if (boton) boton.addEventListener("click", () => contarUsoSeccion(d.overlay));
+});
 
 function renderTodo() {
-  if (!todoPanel || todoArmado) return;
+  if (!todoPanel) return;
+  if (!todoArmado) armarTodo();
+  pintarFavoritas();
+}
+
+function armarTodo() {
   todoArmado = true;
   todoPanel.innerHTML = "";
 
@@ -6829,6 +6957,10 @@ function renderTodo() {
   cab.appendChild(st);
   cab.appendChild(buscador);
   todoPanel.appendChild(cab);
+
+  favoritasCont = document.createElement("section");
+  favoritasCont.className = "hidden";
+  todoPanel.appendChild(favoritasCont);
 
   const lista = document.createElement("div");
   lista.className = "space-y-2";
@@ -6861,20 +6993,14 @@ function renderTodo() {
     b.appendChild(ic);
     b.appendChild(caja);
     b.appendChild(fl);
-    b.addEventListener("click", () => {
-      if (d.panel) {
-        irAPanel(d.panel);
-        return;
-      }
-      const disparador = document.getElementById(d.overlay);
-      if (disparador) disparador.click();
-    });
+    b.addEventListener("click", () => abrirDestino(d));
     lista.appendChild(b);
     return { b, texto: (d.nombre + " " + d.que).toLowerCase() };
   });
 
   buscador.addEventListener("input", () => {
     const q = buscador.value.trim().toLowerCase();
+    if (favoritasCont) favoritasCont.classList.toggle("hidden", Boolean(q) || seccionesFavoritas().length === 0);
     let n = 0;
     filas.forEach((f) => {
       const calza = !q || f.texto.includes(q);
