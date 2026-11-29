@@ -38,7 +38,10 @@ correrComo("prueba", () => {
 
   // ---------- 1) El caso real: "menos 50 junta" marcó la Junta de 100 ----------
   const junta = reminders.addReminder({ label: "Junta", monto: 100, tipo: "semanal", dia: diaJunta });
-  escribir("menos 50 junta");
+  // Lo que pasó el 22/11 (ahora "menos 50 junta" pregunta si fue un abono;
+  // acá se arma como quedó entonces).
+  const gasto50 = cashbox.addGasto(50, "junta");
+  reminders.adelantarPagos(junta, 1, { monto: 50, registrado: false, gastoId: gasto50, origen: "grupo" });
   ok(buscar(junta).pagadoHasta === proxima, "\"menos 50 junta\" marcó la Junta de 100 (como pasó)");
   const [loteMal] = lotes(junta);
   const previa = reminders.previaDeshacer(loteMal);
