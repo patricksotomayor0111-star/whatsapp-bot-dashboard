@@ -1197,7 +1197,7 @@
           <p class="text-xs font-semibold text-slate-600 mt-3">Tu nombre (como sale en Yape, Plin y los bancos)</p>
           <p class="text-[11px] text-slate-400">Cuando un aviso trae tu nombre, es plata que pasaste entre tus cuentas: resta de una y suma en la otra, sin ser entrada ni gasto.</p>
           <div class="flex gap-2 mt-1">
-            <input id="bancosNombrePropio" type="text" placeholder="Ej: Lansf Patrick Sotomayor Lozano" class="flex-1 min-w-0 bg-white rounded-xl px-3 py-2 text-sm border border-slate-200" />
+            <input id="bancosNombrePropio" type="text" placeholder="Ej: Juan Carlos Pérez Rojas" class="flex-1 min-w-0 bg-white rounded-xl px-3 py-2 text-sm border border-slate-200" />
             <button id="bancosNombreBtn" class="shrink-0 rounded-xl px-3 py-2 text-xs font-semibold bg-brand-green text-white">Guardar</button>
           </div>
           <details class="mt-3 text-xs text-slate-500">
@@ -1206,8 +1206,33 @@
             <input id="bancosUrl" readonly class="w-full bg-slate-50 rounded-lg px-2 py-1.5 border border-slate-200" />
             <p class="mt-2 font-semibold text-slate-600">Llave</p>
             <input id="bancosLlave" readonly class="w-full bg-slate-50 rounded-lg px-2 py-1.5 border border-slate-200" />
-            <button id="bancosLlaveNueva" class="mt-3 rounded-lg px-3 py-1.5 font-semibold bg-rose-50 text-brand-red">Cambiar la llave (desconecta la app)</button>
+            <button id="bancosLlaveNueva" class="mt-3 rounded-lg px-3 py-1.5 font-semibold bg-rose-50 text-brand-red">Cambiar la llave (desconecta la app y el Gmail)</button>
           </details>
+        </section>
+        <section class="card bg-white border border-slate-100 py-3">
+          <p class="eyebrow text-slate-600"><i class="fa-solid fa-envelope"></i> CORREOS DE TUS BANCOS (GMAIL)</p>
+          <p id="bancosCorreoEstado" class="text-xs text-slate-500 mt-1"></p>
+          <p class="text-xs text-slate-500 mt-2">Yape te manda un correo por cada yapeo que haces, Interbank por cada Plin, y BCP y Sip por cada consumo y pago. Esos correos casi nunca suenan en el celular, así que un programita en tu Gmail los lee cada 5 minutos y los manda acá. Solo lee: no borra ni manda nada.</p>
+          <ol class="text-xs text-slate-600 mt-2 space-y-1.5 list-decimal pl-4">
+            <li>Toca <b>Copiar el código</b>.</li>
+            <li>Toca <b>Abrir Google Apps Script</b> y entra con el Gmail donde te llegan los correos del banco. En el celular: en Chrome toca ⋮ y marca <b>"Sitio de escritorio"</b> (o hazlo desde una computadora).</li>
+            <li>Borra todo lo que aparece escrito, pega el código y toca 💾 <b>Guardar</b>.</li>
+            <li>Arriba, en la lista de funciones, elige <b>instalar</b> y toca ▶ <b>Ejecutar</b>.</li>
+            <li>Google pide permiso: <b>Revisar permisos</b> → tu cuenta → <b>Configuración avanzada</b> → <b>Ir a… (no seguro)</b> → <b>Permitir</b>. Dice "no seguro" porque el programa es tuyo y no de una empresa.</li>
+          </ol>
+          <div class="grid grid-cols-1 gap-2 mt-3">
+            <button id="bancosCopiarScript" class="rounded-xl px-4 py-2.5 text-sm font-semibold bg-slate-800 text-white active:scale-95"><i class="fa-solid fa-copy"></i> 1. Copiar el código</button>
+            <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener" class="block text-center rounded-xl px-4 py-2.5 text-sm font-semibold bg-brand-green text-white active:scale-95"><i class="fa-brands fa-google"></i> 2. Abrir Google Apps Script</a>
+          </div>
+          <textarea id="bancosScriptTexto" readonly class="hidden w-full mt-2 h-40 text-[10px] font-mono bg-slate-50 rounded-lg p-2 border border-slate-200"></textarea>
+          <p class="text-xs font-semibold text-slate-600 mt-4">Bancos que leo</p>
+          <p id="bancosRemitentes" class="text-[11px] text-slate-500 mt-0.5"></p>
+          <div id="bancosRemitentesExtra" class="flex gap-1.5 flex-wrap mt-1"></div>
+          <div id="bancosRemitentesVistosCard" class="hidden mt-3">
+            <p class="text-xs font-semibold text-amber-700">Correos con plata que todavía no leo</p>
+            <p class="text-[11px] text-slate-400">Si es de un banco o billetera tuya, tócalo para leer sus correos desde ahora.</p>
+            <div id="bancosRemitentesVistos" class="space-y-1.5 mt-1"></div>
+          </div>
         </section>
       </div>
     </div>

@@ -5054,6 +5054,7 @@ async function renderBancos() {
   pintarFiltroBancos();
   pintarMovsBancos();
   pintarAppBancos();
+  pintarCorreoBancos();
 }
 
 function pintarTotalesBancos() {
@@ -5096,7 +5097,7 @@ function pintarRevisarBancos() {
     fila.appendChild(arriba);
 
     if (item.motivo === "transferencia") {
-      const pregunta = item.tipo === "entrada" ? "Llegó con tu nombre: ¿de qué cuenta tuya salió?" : "Salió con tu nombre: ¿a qué cuenta tuya fue?";
+      const pregunta = item.tipo === "entrada" ? "Pasó entre tus cuentas: ¿de qué cuenta tuya salió?" : "Pasó entre tus cuentas: ¿a qué cuenta tuya fue?";
       fila.appendChild(elB("p", "text-xs font-semibold text-amber-700", pregunta));
       const otras = cuentas.filter((c) => !item.movimientoId || c.id !== (bancosDatos.movimientos.find((m) => m.id === item.movimientoId) || {}).cuentaId);
       const sel = selectB(otras.map((c) => [c.id, c.nombre]));
@@ -5116,7 +5117,8 @@ function pintarRevisarBancos() {
       );
       fila.appendChild(botones);
     } else {
-      const explica = item.motivo === "sin_cuenta" ? `No sé de qué cuenta es este aviso de ${item.app || "esa app"}.` : "No sé si esta plata entró o salió.";
+      const deQuien = item.dominio ? `este correo de ${item.remitente || item.dominio}` : `este aviso de ${item.app || "esa app"}`;
+      const explica = item.motivo === "sin_cuenta" ? `No sé de qué cuenta es ${deQuien}.` : "No sé si esta plata entró o salió.";
       fila.appendChild(elB("p", "text-xs font-semibold text-amber-700", explica));
       if (!cuentas.length) {
         fila.appendChild(elB("p", "text-xs text-slate-500", "Primero agrega tus cuentas (más abajo)."));
@@ -5141,12 +5143,14 @@ function pintarRevisarBancos() {
         tipo.addEventListener("change", mostrarGasto);
         mostrarGasto();
         let chkRecordar = null;
-        if (item.motivo === "sin_cuenta" && item.app) {
+        if (item.motivo === "sin_cuenta" && (item.app || item.dominio)) {
           const rec = elB("label", "flex items-center gap-2 text-xs text-slate-600");
           chkRecordar = inputB("checkbox");
           chkRecordar.checked = true;
           rec.appendChild(chkRecordar);
-          rec.appendChild(elB("span", null, `Los próximos avisos de ${item.app} van solos a esta cuenta`));
+          rec.appendChild(
+            elB("span", null, item.dominio ? `Los próximos correos de ${item.remitente || item.dominio} van solos a esta cuenta` : `Los próximos avisos de ${item.app} van solos a esta cuenta`)
+          );
           fila.appendChild(rec);
         }
         const botones = elB("div", "flex gap-2 flex-wrap");
@@ -5180,7 +5184,7 @@ function formCuentaB(cuenta, alGuardar, alCancelar) {
   const tipo = selectB(Object.entries(TIPO_CUENTA), cuenta ? cuenta.tipo : "billetera");
   const saldo = inputB("number", "", "0");
   const palabras = inputB("text", cuenta ? cuenta.palabras.join(", ") : "", "Ej: interbank, plin");
-  const ultimos4 = inputB("text", cuenta ? cuenta.ultimos4.join(", ") : "", "Ej: 1855");
+  const ultimos4 = inputB("text", cuenta ? cuenta.ultimos4.join(", ") : "", "Ej: 4321");
   ultimos4.inputMode = "numeric";
   f.appendChild(campoB("Nombre", nombre));
   f.appendChild(campoB("Qué es", tipo));
@@ -5351,7 +5355,7 @@ bancosFiltro.addEventListener("change", () => {
 function etiquetaOrigenB(m) {
   if (m.tipo === "ajuste") return "⚖️ ajuste";
   if (m.transferencia) return m.transferencia === "pendiente" ? "↔️ entre mis cuentas (por revisar)" : "↔️ entre mis cuentas";
-  const partes = [m.origen === "aviso" ? `📱 ${m.app || "aviso"}` : "✍️ a mano"];
+  const partes = [m.origen !== "aviso" ? "✍️ a mano" : m.app === "Correo" ? "📧 correo" : `📱 ${m.app || "aviso"}`];
   if (m.gastoId) partes.push("💳 gasto en caja");
   return partes.join(" · ");
 }
@@ -5559,6 +5563,77 @@ document.getElementById("bancosNombreBtn").addEventListener("click", async () =>
 document.getElementById("bancosLlaveNueva").addEventListener("click", async () => {
   if (!confirm("¿Cambiar la llave?\n\nLa app del celular deja de mandar avisos hasta que la vuelvas a vincular (botón 2).")) return;
   await accionBancos("/api/cuentas/llave-nueva", "POST");
+});
+
+// ---------- Correos de los bancos (script de Gmail) ----------
+function haceCuanto(ms) {
+  const min = Math.round((Date.now() - ms) / 60000);
+  return min < 1 ? "recién" : min < 60 ? `hace ${min} min` : min < 1440 ? `hace ${Math.round(min / 60)} h` : `hace ${Math.round(min / 1440)} días`;
+}
+
+function pintarCorreoBancos() {
+  const d = bancosDatos;
+  const estado = document.getElementById("bancosCorreoEstado");
+  if (d.ultimoCorreo && d.ultimoCorreo.ms) {
+    estado.textContent = `✅ Conectado. El script mandó correos ${haceCuanto(d.ultimoCorreo.ms)}.`;
+    estado.className = "text-xs text-brand-green mt-1 font-semibold";
+  } else {
+    estado.textContent = "Todavía no está conectado tu Gmail.";
+    estado.className = "text-xs text-slate-500 mt-1";
+  }
+  const rem = d.remitentes || { banco: [], extra: [], vistos: [] };
+  const nombres = [...new Set(rem.banco.map((b) => b.nombre))];
+  document.getElementById("bancosRemitentes").textContent = nombres.join(", ") + (rem.extra.length ? ", y los que sumaste:" : ".");
+  const extra = document.getElementById("bancosRemitentesExtra");
+  extra.innerHTML = "";
+  rem.extra.forEach((dom) => {
+    extra.appendChild(
+      botonB(`${dom} ✕`, "bg-white border border-slate-200 text-slate-600", () => {
+        if (!confirm(`¿Dejar de leer los correos de ${dom}?`)) return;
+        accionBancos("/api/cuentas/remitentes", "POST", { extra: rem.extra.filter((x) => x !== dom) });
+      })
+    );
+  });
+  const vistosCard = document.getElementById("bancosRemitentesVistosCard");
+  const vistos = document.getElementById("bancosRemitentesVistos");
+  vistos.innerHTML = "";
+  vistosCard.classList.toggle("hidden", !rem.vistos.length);
+  rem.vistos.forEach((v) => {
+    const fila = elB("div", "flex items-center gap-2 bg-slate-50 rounded-lg px-2.5 py-1.5");
+    const izq = elB("div", "min-w-0 flex-1");
+    izq.appendChild(elB("p", "text-xs font-semibold text-slate-700 truncate", v.nombre ? `${v.nombre} (${v.dominio})` : v.dominio));
+    izq.appendChild(elB("p", "text-[11px] text-slate-400 truncate", `${v.asunto || ""} · ${v.n} ${v.n === 1 ? "correo" : "correos"}`));
+    fila.appendChild(izq);
+    fila.appendChild(
+      botonB("＋ Leer", "shrink-0 bg-brand-green text-white", () => accionBancos("/api/cuentas/remitentes", "POST", { extra: [...rem.extra, v.dominio] }))
+    );
+    vistos.appendChild(fila);
+  });
+}
+
+document.getElementById("bancosCopiarScript").addEventListener("click", async () => {
+  const area = document.getElementById("bancosScriptTexto");
+  let codigo;
+  try {
+    const res = await fetch(`/api/cuentas/gmail-script?u=${encodeURIComponent(location.origin)}`);
+    codigo = await res.text();
+    if (!res.ok) throw new Error(codigo);
+  } catch (err) {
+    alert("No se pudo armar el código. Prueba otra vez.");
+    return;
+  }
+  area.value = codigo;
+  try {
+    await navigator.clipboard.writeText(codigo);
+    area.classList.add("hidden");
+    alert("Código copiado ✅\n\nAhora toca \"2. Abrir Google Apps Script\", borra lo que aparece y pega.");
+  } catch (_) {
+    // Sin permiso para copiar: se muestra para copiarlo a mano.
+    area.classList.remove("hidden");
+    area.focus();
+    area.select();
+    alert("Mantén presionado el texto de abajo → Seleccionar todo → Copiar.");
+  }
 });
 
 openBancos.addEventListener("click", () => {

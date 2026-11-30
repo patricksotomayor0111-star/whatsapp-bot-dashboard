@@ -19,6 +19,12 @@ const businessDay = require("./businessDay");
 //     resta de una y suma en la otra, sin ser entrada ni gasto.
 //   - Lo que no se puede saber solo (de qué cuenta es, si entró o salió)
 //     queda "por revisar" en la app, en vez de adivinar.
+//   - También llegan los correos de los bancos (app "Correo"): un script en
+//     su Gmail (gmailScript.js) los manda cada 5 minutos. Solo se leen los
+//     de remitentes de bancos; el pie de seguridad del correo se corta; los
+//     estados de cuenta y la publicidad no mueven nada.
+//   - Pagar la tarjeta de crédito desde otra cuenta suya baja la deuda y
+//     resta de esa cuenta (como una transferencia entre sus cuentas).
 //
 // Tipos de cuenta: "billetera" (Yape, Plin), "debito" (cuenta o tarjeta de
 // débito), "credito" (tarjeta de crédito: lleva deuda, no saldo).
@@ -32,6 +38,31 @@ const VENTANA_DUPLICADO_MS = 10 * 60 * 1000;
 const VENTANA_TRANSFERENCIA_MS = 15 * 60 * 1000;
 // Un gasto escrito en el grupo y el consumo que avisó el banco.
 const VENTANA_GASTO_MS = 24 * 60 * 60 * 1000;
+// El correo del banco puede llegar un rato después que el aviso del celular.
+const VENTANA_DUPLICADO_CORREO_MS = 60 * 60 * 1000;
+const MAX_REMITENTES_VISTOS = 30;
+
+// De quién se leen los correos (el dominio del remitente). Se pueden sumar
+// otros desde la app ("Bancos que leo").
+const REMITENTES_BANCO = [
+  ["notificacionesbcp.com.pe", "BCP"],
+  ["viabcp.com", "BCP"],
+  ["sip.pe", "Sip"],
+  ["netinterbank.com.pe", "Interbank"],
+  ["interbank.pe", "Interbank"],
+  ["yape.pe", "Yape"],
+  ["cmac-cusco.com.pe", "Caja Cusco"],
+  ["bbva.pe", "BBVA"],
+  ["scotiabank.com.pe", "Scotiabank"],
+  ["bancofalabella.com", "Falabella"],
+  ["bancofalabella.com.pe", "Falabella"],
+  ["bancoripley.com.pe", "Ripley"],
+  ["mibanco.com.pe", "Mibanco"],
+  ["cajahuancayo.com.pe", "Caja Huancayo"],
+  ["cajaarequipa.pe", "Caja Arequipa"],
+  ["banbif.com.pe", "BanBif"],
+  ["pichincha.pe", "Pichincha"],
+];
 
 const almacen = crearAlmacen("cuentas-movil-data.json", function (parsed) {
   const p = parsed && typeof parsed === "object" ? parsed : {};
@@ -43,6 +74,11 @@ const almacen = crearAlmacen("cuentas-movil-data.json", function (parsed) {
     nombrePropio: typeof p.nombrePropio === "string" ? p.nombrePropio : "",
     token: typeof p.token === "string" && p.token.length >= 20 ? p.token : null,
     ultimoAviso: p.ultimoAviso || null,
+    ultimoCorreo: p.ultimoCorreo || null,
+    // Correos: remitentes que sumó él, y los que mandaron plata sin estar
+    // en la lista (para que pueda sumarlos).
+    remitentesExtra: Array.isArray(p.remitentesExtra) ? p.remitentesExtra : [],
+    remitentesVistos: p.remitentesVistos && typeof p.remitentesVistos === "object" ? p.remitentesVistos : {},
   };
 });
 const datos = almacen.datos;
@@ -69,7 +105,10 @@ function aPeru(fecha) {
 
 // "S/ 5", "S/1.00", "S/. 510.00", "PEN 16.54", "S/ 1,234.50"
 function leerMonto(texto) {
-  const m = String(texto || "").match(/(?:S\/\.?|PEN|soles?\s)\s*([\d][\d.,]*)/i);
+  // "S/" o "PEN" mandan: en "Cuenta Simple Soles 200 1234567890 … S/ 128.00"
+  // el monto es 128, no 200.
+  const t = String(texto || "");
+  const m = t.match(/(?:S\/\.?|\bPEN)\s*(\d[\d.,]*)/i) || t.match(/\bsoles?\s+(\d[\d.,]*)/i);
   if (!m) return null;
   let crudo = m[1].replace(/[.,]$/, "");
   // "1,234.50" -> 1234.50 ; "1.234,50" -> 1234.50 ; "80,20" -> 80.20
@@ -79,7 +118,7 @@ function leerMonto(texto) {
   return Number.isFinite(n) && n > 0 ? r2(n) : null;
 }
 
-// Los últimos 4 de la tarjeta: "****1855", "XXXXXXXXXXXX5921", "•••• 1855", "terminada en 1855".
+// Los últimos 4 de la tarjeta: "****4321", "XXXXXXXXXXXX8765", "•••• 4321", "terminada en 4321".
 function leerUltimos4(texto) {
   const m = String(texto || "").match(/(?:[*•xX·]{2,}\s*|terminad[ao]\s+en\s+|\.{3}\s*)(\d{4})\b/);
   return m ? m[1] : null;
@@ -90,8 +129,33 @@ function leerUltimos4(texto) {
 // ultimos4, esConsumo, credito, debito } o null si no trae plata.
 const PALABRAS_ENTRADA = /\b(te envio|te ha plineado|te plineo|te pago|te yapeo|te transfirio|te deposito|recibiste|te abono|abono a tu|deposito en tu)\b/;
 const PALABRAS_SALIDA =
-  /\b(yapeaste|plineaste|pagaste|enviaste|transferiste|realizaste|has realizado|consumo|compra|cargo|retiro|retiraste|debito automatico|pago de servicio)\b/;
+  /\b(yapeaste|plineaste|pagaste|enviaste|transferiste|realizaste|has realizado|consumo|compra|cargo|retiro|retiraste|debito automatico|pago de servicio|acabas de yapear|pago fue realizado|constancia de pago|constancia de recarga|constancia de transferencia|pago plin)\b/;
+// "¡Tu pago en Yape Promos fue exitoso!"
+const PAGO_EXITOSO = /\btu pago (?:en [^.!]{1,40} )?fue (?:exitoso|realizado)\b/;
 const PALABRAS_CONSUMO = /\b(consumo|compra|transaccion|cargo|pago en|establecimiento)\b/;
+// Pagos, recargas y transferencias: no son consumos con tarjeta aunque
+// digan "Cuenta cargo".
+const NO_ES_CONSUMO = /\b(cuenta cargo|constancia de (?:pago|recarga|transferencia)|pago plin|yapeo|yapear|transferencia)\b/;
+// Pagar la tarjeta de crédito: baja la deuda (y sale de otra cuenta suya).
+const PAGO_TARJETA = /\b(pago de (?:tu |la )?tarjeta de credito|pagaste (?:tu|la) tarjeta|pago a (?:tu|la) tarjeta)\b/;
+// Traen plata pero no mueven saldo (se mira el asunto y el comienzo).
+const NO_MUEVE = /\b(estado de cuenta|no adeudo|cancelacion de(?:l)? credito|datos de tu nueva tarjeta|solicitud de retiro)\b/;
+// Publicidad: se mira solo cerca del monto (el pie de los correos reales
+// también dice "sorteos o promociones").
+const PUBLICIDAD = /\b(gana|ganar|sorteo|sorteos|descuento|descuentos|dscto|oferta|ofertas|promocion|promociones|campana|aprovecha|participa|preaprobad[oa]|cashback)\b/;
+// Los correos traen los datos en filas: "Destinatario Carlos A Quispe M",
+// "Nombre del Beneficiario …", "Destino Yape", "Empresa FINANCIERA DEMO".
+const RE_BENEFICIARIO =
+  /(?:nombre del beneficiario|beneficiario|destinatario)\s*:?\s*([A-Za-zÁÉÍÓÚÑáéíóúñ][A-Za-zÁÉÍÓÚÑáéíóúñ.' ]{2,60}?)(?=\s+(?:celular|destino|monto|n[º°o]\.?\s*de|fecha|cuenta|banco|tipo|c[oó]digo|moneda)\b|\s*$)/i;
+const RE_DESTINO = /\bdestino\s*:?\s*([A-Za-zÁÉÍÓÚÑáéíóúñ]{2,20}(?:\s+[A-Za-zÁÉÍÓÚÑáéíóúñ]{2,20})?)(?=\s+(?:monto|fecha|cuenta|c[oó]digo|n[º°o])|\s*$)/i;
+const RE_EMPRESA = /\b[Ee]mpresa\s*:?\s*([A-Z0-9][A-Z0-9&.\- ]{2,40}?)(?=\s+(?:[Rr]ecibo|[Ss]ervicio|[Cc][oó]digo|N[º°o]|[Mm]onto|[Ff]echa|[Cc]uenta|[Tt]itular|[Ss]uministro)\b|\s*$)/;
+
+// El pedazo de texto alrededor del primer monto.
+function cercaDelMonto(texto) {
+  const m = /(?:S\/\.?|\bPEN)\s*\d/i.exec(texto);
+  if (!m) return texto.slice(0, 200);
+  return texto.slice(Math.max(0, m.index - 120), m.index + 80);
+}
 
 function leerAviso({ app = "", titulo = "", texto = "" } = {}) {
   const completo = `${titulo} ${texto}`;
@@ -103,29 +167,43 @@ function leerAviso({ app = "", titulo = "", texto = "" } = {}) {
 
   let tipo = null;
   if (PALABRAS_ENTRADA.test(n)) tipo = "entrada";
-  else if (PALABRAS_SALIDA.test(n) || esBilleteraGoogle) tipo = "salida";
+  else if (PALABRAS_SALIDA.test(n) || PAGO_EXITOSO.test(n) || esBilleteraGoogle) tipo = "salida";
 
-  // Quién le mandó: "Yape! Norma Elizabeth Fuentes Vasquez te envió un pago
-  // por S/ 5" -> "Norma Elizabeth Fuentes Vasquez".
+  let ignorar = null;
+  if (NO_MUEVE.test(normalizar(`${titulo} ${String(texto).slice(0, 200)}`))) ignorar = "no_mueve";
+  else if (PUBLICIDAD.test(normalizar(cercaDelMonto(completo)))) ignorar = "publicidad";
+
+  // Quién le mandó: "Yape! Rosa Maria Flores Huaman te envió un pago
+  // por S/ 5" -> "Rosa Maria Flores Huaman".
   let contraparte = null;
   // (Sin \b al final: después de "ó" no hay "límite de palabra" en JS.)
   const mEntrada = String(texto).match(/^(?:yape!?\s*)?(.+?)\s+te\s+(?:envi[oó]|ha\s+plineado|pline[oó]|pag[oó]|yape[oó]|transfiri[oó]|deposit[oó])(?![a-z])/i);
   if (mEntrada) contraparte = mEntrada[1].trim();
+  const mBenef = String(completo).match(RE_BENEFICIARIO);
+  if (!contraparte && mBenef) contraparte = mBenef[1].trim();
+  const mDestino = String(texto).match(RE_DESTINO);
   const mA = String(texto).match(/\b(?:a|para)\s+([A-ZÁÉÍÓÚÑ][^\d,.]{2,60}?)(?:\s+por\b|\s+S\/|[.,]|$)/);
   if (!contraparte && tipo === "salida" && mA && !/tarjeta|cuenta/i.test(mA[1])) contraparte = mA[1].trim();
 
-  // Dónde: "en RESTAURANTE EL PARADERO", "Establecimiento: UPSJB", o en la
+  // Dónde: "en RESTAURANTE EL PARADERO", "Establecimiento: UNIVERSIDAD DEMO", o en la
   // Billetera de Google el título es el comercio.
   let comercio = null;
   const mEn = String(completo).match(/\ben\s+([A-Z0-9*][A-Z0-9*&.\- ]{2,60})/);
   const mEst = String(completo).match(/establecimiento:?\s*([^\n]+?)(?:\s{2,}|\n|monto|$)/i);
+  const mEmpresa = String(completo).match(RE_EMPRESA);
   if (mEst) comercio = mEst[1].trim();
   else if (mEn) comercio = mEn[1].split(/\.\s|\.$/)[0].trim();
+  else if (mEmpresa) comercio = mEmpresa[1].trim();
   else if (esBilleteraGoogle && titulo && !leerMonto(titulo)) comercio = String(titulo).trim();
 
-  const esConsumo = tipo === "salida" && (esBilleteraGoogle || PALABRAS_CONSUMO.test(n) || Boolean(comercio)) && !contraparte;
+  const pagoTarjeta = PAGO_TARJETA.test(n);
+  const esConsumo =
+    tipo === "salida" && !pagoTarjeta && !NO_ES_CONSUMO.test(n) && (esBilleteraGoogle || PALABRAS_CONSUMO.test(n) || Boolean(comercio)) && !contraparte;
   return {
     tipo,
+    ignorar,
+    pagoTarjeta,
+    destino: mDestino ? mDestino[1].trim() : null,
     monto,
     contraparte,
     comercio,
@@ -340,7 +418,7 @@ function cuentaParaAviso(aviso, leido) {
     const porTarjeta = cuentas.find((c) => (c.ultimos4 || []).includes(leido.ultimos4));
     if (porTarjeta) return porTarjeta;
   }
-  const donde = normalizar(`${aviso.app} ${aviso.titulo}`);
+  const donde = normalizar(`${aviso.app} ${aviso.titulo} ${aviso.remitente || ""}`);
   let candidatas = cuentas.filter((c) => (c.palabras || []).some((p) => donde.includes(p)));
   if (candidatas.length > 1 && (leido.credito || leido.debito)) {
     const porTipo = candidatas.filter((c) => (leido.credito ? c.tipo === "credito" : c.tipo !== "credito"));
@@ -354,7 +432,7 @@ function esNombrePropio(nombre) {
   const otro = normalizar(nombre);
   if (!propio || !otro) return false;
   if (otro.includes(propio) || propio.includes(otro)) return true;
-  // "Lansf Patrick Sotomayor Lozano" vs "Lansf P. Sotomayor": 2 palabras iguales alcanzan.
+  // "Carlos Andres Quispe Mamani" vs "Carlos A. Quispe": 2 palabras iguales alcanzan.
   const palabrasPropias = new Set(propio.split(" ").filter((p) => p.length > 2));
   return otro.split(" ").filter((p) => palabrasPropias.has(p)).length >= 2;
 }
@@ -370,21 +448,136 @@ function agregarPorRevisar(item) {
   save();
 }
 
+// ---------- Correos de los bancos ----------
+// "BCP Notificaciones" <notificaciones@notificacionesbcp.com.pe>
+function partesRemitente(remitente) {
+  const s = String(remitente || "");
+  const m = s.match(/<([^>]+)>/);
+  const correo = (m ? m[1] : s).trim().toLowerCase();
+  const nombre = (m ? s.slice(0, m.index) : "").replace(/["']/g, "").trim();
+  const dominio = correo.includes("@") ? correo.split("@").pop() : "";
+  return { correo, nombre, dominio };
+}
+
+function dominioCalza(dominio, lista) {
+  return lista.some((d) => dominio === d || dominio.endsWith("." + d));
+}
+
+function remitenteLeido(dominio) {
+  if (!dominio) return false;
+  return dominioCalza(dominio, REMITENTES_BANCO.map(([d]) => d)) || dominioCalza(dominio, datos().remitentesExtra);
+}
+
+// Un remitente que mandó plata y no está en la lista: se anota para que él
+// lo pueda sumar desde la app (no se guarda el correo, solo quién y el asunto).
+function verRemitente(rem, asunto) {
+  const vistos = datos().remitentesVistos;
+  const previo = vistos[rem.dominio] || { n: 0 };
+  vistos[rem.dominio] = { nombre: rem.nombre || previo.nombre || "", asunto: String(asunto || "").slice(0, 80), n: previo.n + 1, ms: Date.now() };
+  const claves = Object.keys(vistos).sort((a, b) => vistos[a].ms - vistos[b].ms);
+  while (claves.length > MAX_REMITENTES_VISTOS) delete vistos[claves.shift()];
+}
+
+function setRemitentesExtra(lista) {
+  const limpios = (Array.isArray(lista) ? lista : String(lista || "").split(","))
+    .map((d) => String(d).trim().toLowerCase().replace(/^.*@/, "").replace(/^www\./, ""))
+    .filter((d) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d));
+  datos().remitentesExtra = [...new Set(limpios)];
+  for (const d of datos().remitentesExtra) delete datos().remitentesVistos[d];
+  save();
+  return datos().remitentesExtra;
+}
+
+// El pie de seguridad de los correos ("¿No reconoces esta operación?",
+// "Juntos somos más seguros"…) trae otras palabras y nombres que confunden:
+// se corta desde ahí (siempre después del monto: Caja Cusco lo pone antes).
+const PIE_CORREO =
+  /(¿\s*no reconoces|si no reconoces|por tu seguridad, te notificaremos|juntos somos m[aá]s seguros|tu seguridad nos importa|para tu seguridad|realiza m[aá]s operaciones|para cualquier consulta)/i;
+function recortarCorreo(texto) {
+  const t = String(texto || "").replace(/\s+/g, " ").trim();
+  const m = /(?:S\/\.?|\bPEN)\s*\d/i.exec(t);
+  if (!m) return t.slice(0, 1500);
+  const resto = t.slice(m.index);
+  const corte = resto.search(PIE_CORREO);
+  return (corte >= 0 ? t.slice(0, m.index + corte) : t).slice(0, 1500).trim();
+}
+
 // ---------- Procesar los avisos que manda el celular ----------
-// aviso: { app, titulo, texto, ms }. Devuelve qué se hizo con él.
+function esCorreo(app) {
+  return normalizar(app) === "correo";
+}
+
+// El mismo movimiento ya avisado por otra app (la del banco, la Billetera
+// de Google, el correo).
+function buscarDuplicado(cuentaId, tipo, monto, ms, app) {
+  return (
+    datos().movimientos.find((m) => {
+      if (m.cuentaId !== cuentaId || m.tipo !== tipo || Math.abs(m.monto - monto) >= 0.005) return false;
+      if (m.origen !== "aviso" || m.app === app) return false;
+      const ventana = esCorreo(app) || esCorreo(m.app) ? VENTANA_DUPLICADO_CORREO_MS : VENTANA_DUPLICADO_MS;
+      return Math.abs(m.ms - ms) < ventana;
+    }) || null
+  );
+}
+
+// La otra mitad de una transferencia entre sus cuentas, si ya llegó.
+function buscarPareja(mov, tipo, excluirCuentaId) {
+  return (
+    datos().movimientos.find(
+      (m) =>
+        m.id !== mov.id &&
+        m.cuentaId !== excluirCuentaId &&
+        m.tipo === tipo &&
+        Math.abs(m.monto - mov.monto) < 0.005 &&
+        Math.abs(m.ms - mov.ms) < VENTANA_TRANSFERENCIA_MS &&
+        (!m.transferencia || m.transferencia === "pendiente") &&
+        !m.gastoId
+    ) || null
+  );
+}
+
+// "Destino Yape" -> la cuenta Yape (si es una sola).
+function cuentaPorNombre(texto, excluirId) {
+  const n = normalizar(texto);
+  const candidatas = datos().cuentas.filter((c) => c.id !== excluirId && (c.palabras || []).some((p) => n.includes(p)));
+  return candidatas.length === 1 ? candidatas[0] : null;
+}
+
+// aviso: { app, titulo, texto, ms, remitente? }. Devuelve qué se hizo con él.
 function procesarAviso(aviso) {
   const ms = Number(aviso.ms) || Date.now();
-  const a = { app: String(aviso.app || ""), titulo: String(aviso.titulo || ""), texto: String(aviso.texto || ""), ms };
+  const a = { app: String(aviso.app || ""), titulo: String(aviso.titulo || ""), texto: String(aviso.texto || ""), ms, remitente: String(aviso.remitente || "") };
   const huella = huellaDe(a);
   if (datos().huellas.includes(huella)) return { resultado: "repetido" };
   datos().huellas.push(huella);
   if (datos().huellas.length > MAX_HUELLAS) datos().huellas.splice(0, datos().huellas.length - MAX_HUELLAS);
-  datos().ultimoAviso = { ms: Date.now(), app: a.app };
+
+  let rem = null;
+  if (esCorreo(a.app)) {
+    rem = partesRemitente(a.remitente);
+    datos().ultimoCorreo = { ms: Date.now(), dominio: rem.dominio };
+    if (!remitenteLeido(rem.dominio)) {
+      if (leerMonto(`${a.titulo} ${a.texto}`)) verRemitente(rem, a.titulo);
+      save();
+      return { resultado: "otro_remitente" };
+    }
+    a.texto = recortarCorreo(a.texto);
+  } else {
+    datos().ultimoAviso = { ms: Date.now(), app: a.app };
+  }
 
   const leido = leerAviso(a);
   if (!leido) {
     save();
     return { resultado: "sin_monto" };
+  }
+  if (leido.ignorar) {
+    save();
+    return { resultado: leido.ignorar };
+  }
+  if (leido.pagoTarjeta) {
+    const hecho = procesarPagoTarjeta(a, leido);
+    if (hecho) return hecho;
   }
   const cuenta = cuentaParaAviso(a, leido);
   const resumen = `${a.titulo} ${a.texto}`.trim();
@@ -398,15 +591,17 @@ function procesarAviso(aviso) {
       descripcion: leido.comercio || leido.contraparte || "",
       esConsumo: leido.esConsumo,
       motivo: !cuenta ? "sin_cuenta" : "sin_tipo",
+      ...(rem ? { dominio: rem.dominio, remitente: rem.nombre || rem.correo } : {}),
     });
     return { resultado: "por_revisar" };
   }
+  // De antes del saldo que puso al crear la cuenta: ya está contado ahí.
+  if (ms < cuenta.desdeMs) {
+    save();
+    return { resultado: "antes" };
+  }
 
-  // El mismo pago avisado por otra app (la del banco y la Billetera de
-  // Google): ya está.
-  const duplicado = datos().movimientos.find(
-    (m) => m.cuentaId === cuenta.id && m.tipo === leido.tipo && Math.abs(m.monto - leido.monto) < 0.005 && Math.abs(m.ms - ms) < VENTANA_DUPLICADO_MS && m.app !== a.app && m.origen === "aviso"
-  );
+  const duplicado = buscarDuplicado(cuenta.id, leido.tipo, leido.monto, ms, a.app);
   if (duplicado) {
     save();
     return { resultado: "unido", movimientoId: duplicado.id };
@@ -420,17 +615,22 @@ function procesarAviso(aviso) {
 
   if (propio) {
     // Entre sus cuentas: se busca la otra mitad (una salida o entrada del
-    // mismo monto en otra cuenta, recién). Si no aparece, se pregunta de
-    // dónde salió (o a dónde fue).
+    // mismo monto en otra cuenta, recién). Si el aviso dice a dónde fue
+    // ("Destino Yape"), se anota ahí. Si no, se pregunta.
     const opuesto = leido.tipo === "entrada" ? "salida" : "entrada";
-    const pareja = datos().movimientos.find(
-      (m) => m.id !== mov.id && m.cuentaId !== cuenta.id && m.tipo === opuesto && Math.abs(m.monto - mov.monto) < 0.005 && Math.abs(m.ms - ms) < VENTANA_TRANSFERENCIA_MS && (m.transferencia === "pendiente" || !m.gastoId)
-    );
+    const pareja = buscarPareja(mov, opuesto, cuenta.id);
+    const destino = !pareja && leido.tipo === "salida" && leido.destino ? cuentaPorNombre(leido.destino, cuenta.id) : null;
     if (pareja) {
       const t = nuevoId("trf");
       mov.transferencia = t;
       pareja.transferencia = t;
       datos().porRevisar = datos().porRevisar.filter((r) => r.movimientoId !== pareja.id);
+    } else if (destino) {
+      const t = nuevoId("trf");
+      mov.transferencia = t;
+      if (ms >= destino.desdeMs) {
+        agregarMovimiento({ cuentaId: destino.id, tipo: "entrada", monto: mov.monto, descripcion: `Desde ${cuenta.nombre}`, ms, origen: "aviso", app: a.app, transferencia: t });
+      }
     } else {
       mov.transferencia = "pendiente";
       agregarPorRevisar({ ms, app: a.app, texto: resumen.slice(0, 300), monto: mov.monto, tipo: mov.tipo, movimientoId: mov.id, motivo: "transferencia" });
@@ -445,6 +645,62 @@ function procesarAviso(aviso) {
   }
   save();
   return { resultado: "anotado", movimientoId: mov.id, cuenta: cuenta.nombre };
+}
+
+// "Te enviamos la constancia de pago de tu Tarjeta de Crédito Sip,
+// realizado desde tu Tarjeta de Débito Sip … Monto abonado: S/1097.95":
+// la deuda de la tarjeta baja y la plata sale de la otra cuenta. Si no se
+// sabe cuál es la tarjeta, sigue el camino de siempre (queda por revisar).
+function procesarPagoTarjeta(a, leido) {
+  const cuentas = datos().cuentas;
+  const donde = normalizar(`${a.app} ${a.titulo} ${a.remitente || ""}`);
+  const porTarjeta = leido.ultimos4 ? cuentas.find((c) => (c.ultimos4 || []).includes(leido.ultimos4)) : null;
+  let credito = porTarjeta && porTarjeta.tipo === "credito" ? porTarjeta : null;
+  if (!credito) {
+    const candidatas = cuentas.filter((c) => c.tipo === "credito" && (c.palabras || []).some((p) => donde.includes(p)));
+    if (candidatas.length === 1) credito = candidatas[0];
+  }
+  if (!credito) return null;
+  const ms = a.ms;
+  if (ms < credito.desdeMs) {
+    save();
+    return { resultado: "antes" };
+  }
+  const duplicado = buscarDuplicado(credito.id, "entrada", leido.monto, ms, a.app);
+  if (duplicado) {
+    save();
+    return { resultado: "unido", movimientoId: duplicado.id };
+  }
+
+  // De dónde salió: los últimos 4 de esa cuenta, o "desde tu Tarjeta de Débito Sip".
+  let origen = porTarjeta && porTarjeta.tipo !== "credito" ? porTarjeta : null;
+  if (!origen) {
+    const texto = normalizar(`${a.titulo} ${a.texto}`);
+    const i = texto.indexOf("desde ");
+    if (i >= 0) {
+      const tramo = texto.slice(i, i + 80);
+      const candidatas = cuentas.filter((c) => c.tipo !== "credito" && (c.palabras || []).some((p) => tramo.includes(p)));
+      if (candidatas.length === 1) origen = candidatas[0];
+    }
+  }
+
+  const resumen = `${a.titulo} ${a.texto}`.trim();
+  const mov = agregarMovimiento({ cuentaId: credito.id, tipo: "entrada", monto: leido.monto, descripcion: "Pago de la tarjeta", ms, origen: "aviso", app: a.app, texto: resumen });
+  if (origen) {
+    const t = nuevoId("trf");
+    mov.transferencia = t;
+    // Si esa salida ya llegó por otro aviso (la app del banco), se junta.
+    const yaEsta = buscarPareja(mov, "salida", credito.id);
+    if (yaEsta && yaEsta.cuentaId === origen.id) yaEsta.transferencia = t;
+    else if (ms >= origen.desdeMs) {
+      agregarMovimiento({ cuentaId: origen.id, tipo: "salida", monto: mov.monto, descripcion: `Pago de ${credito.nombre}`, ms, origen: "aviso", app: a.app, transferencia: t });
+    }
+  } else {
+    mov.transferencia = "pendiente";
+    agregarPorRevisar({ ms, app: a.app, texto: resumen.slice(0, 300), monto: mov.monto, tipo: "entrada", movimientoId: mov.id, motivo: "transferencia" });
+  }
+  save();
+  return { resultado: "pago_tarjeta", movimientoId: mov.id, cuenta: credito.nombre };
 }
 
 // ---------- Lo que se corrige desde la app ----------
@@ -536,8 +792,9 @@ function resolverPorRevisar(id, { accion, cuentaId, tipo, esGasto, recordar } = 
     if (!["entrada", "salida"].includes(t)) throw new Error("¿Entró o salió?");
     const mov = agregarMovimiento({ cuentaId: c.id, tipo: t, monto: item.monto, descripcion: item.descripcion || item.app, ms: item.ms, origen: "aviso", app: item.app, texto: item.texto });
     if (t === "salida" && esGasto && c.tipo !== "billetera") anotarGasto(mov, c, `💳 ${mov.descripcion}`);
-    if (recordar && item.app) {
-      const p = normalizar(item.app);
+    // Los próximos de esa app (o de ese remitente de correo) van solos ahí.
+    if (recordar && (item.dominio || item.app)) {
+      const p = item.dominio || normalizar(item.app);
       if (p && !c.palabras.includes(p)) c.palabras.push(p);
     }
   } else {
@@ -585,6 +842,14 @@ function estado() {
     porRevisar: datos().porRevisar.slice().reverse(),
     nombrePropio: datos().nombrePropio,
     ultimoAviso: datos().ultimoAviso,
+    ultimoCorreo: datos().ultimoCorreo,
+    remitentes: {
+      banco: REMITENTES_BANCO.map(([dominio, nombre]) => ({ dominio, nombre })),
+      extra: datos().remitentesExtra,
+      vistos: Object.entries(datos().remitentesVistos)
+        .map(([dominio, v]) => ({ dominio, ...v }))
+        .sort((x, y) => y.ms - x.ms),
+    },
   };
 }
 
@@ -645,6 +910,8 @@ module.exports = {
   unirGastoEscrito,
   estado,
   setNombrePropio,
+  setRemitentesExtra,
+  recortarCorreo,
   textoSaldos,
   getToken,
   cambiarToken,
