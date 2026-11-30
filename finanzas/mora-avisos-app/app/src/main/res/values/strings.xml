@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">MORA Avisos</string>
+    <string name="lector_nombre">MORA Avisos: lee los avisos de Yape y tus bancos</string>
+</resources>
