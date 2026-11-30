@@ -32,6 +32,7 @@ const custodias = require("./custodias");
 const prestamos = require("./prestamos");
 const diasLibres = require("./diasLibres");
 const deshacerWhatsapp = require("./deshacerWhatsapp");
+const cuentasMovil = require("./cuentasMovil");
 
 // Identificadores propios de la cuenta, para reconocer el chat de
 // "mensajes contigo mismo".
@@ -1054,6 +1055,14 @@ function handleCashboxEntries(entradas, idsCreados, res = nuevoResultado()) {
     if (entrada.type === "gasto") {
       const gastoId = cashbox.addGasto(entrada.monto, entrada.descripcion);
       anotarId(gastoId);
+      // Si ese consumo ya había llegado solo (aviso del banco, ver
+      // cuentasMovil.js), se queda este y se borra el automático: no se
+      // cuenta dos veces.
+      try {
+        cuentasMovil.unirGastoEscrito(gastoId, entrada.monto);
+      } catch (err) {
+        console.error("No se pudo unir el gasto con el aviso del banco:", err.message);
+      }
       // Si ese gasto corresponde a un pago pendiente, se marca solo: así da
       // igual anotarlo acá o tocar "Ya pagué" en el panel, los dos lados
       // quedan sincronizados. Si hay dudas (dos parecidos, o pagó menos que
@@ -1599,6 +1608,12 @@ async function checkCashboxSchedule(bot) {
     textoDia +=
       `\n\n🧾 Meta para cubrir tus pagos: ${formatSoles(metaDelDia.meta)} — ` +
       (metaDelDia.falta <= 0 ? "cumplida ✅" : `te faltaron ${formatSoles(metaDelDia.falta)} ⚠️`);
+  }
+  // Los saldos de sus cuentas (Yape, bancos, tarjetas), si las lleva.
+  try {
+    textoDia += cuentasMovil.textoSaldos();
+  } catch (err) {
+    console.error("No se pudieron armar los saldos de las cuentas:", err.message);
   }
   if (diasLibres.esLibre(businessDay.addDays(hoyLabel, 1))) {
     textoDia += `\n🌅 Mañana descansas.`;
