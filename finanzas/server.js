@@ -29,6 +29,7 @@ const backup = require("./backup");
 const auth = require("./auth");
 const users = require("./users");
 const cuentasMovil = require("./cuentasMovil");
+const gmailScript = require("./gmailScript");
 const contexto = require("./contexto");
 const chatConfig = require("./chatConfig");
 const custodias = require("./custodias");
@@ -395,6 +396,16 @@ const responderCuentas = (fn) => (req, res) => {
 app.post("/api/cuentas", responderCuentas((req) => cuentasMovil.addCuenta(req.body || {})));
 app.post("/api/cuentas/nombre", responderCuentas((req) => ({ nombre: cuentasMovil.setNombrePropio(req.body?.nombre) })));
 app.post("/api/cuentas/llave-nueva", responderCuentas(() => ({ token: cuentasMovil.cambiarToken() })));
+app.post("/api/cuentas/remitentes", responderCuentas((req) => ({ extra: cuentasMovil.setRemitentesExtra(req.body?.extra) })));
+// El código para pegar en Google Apps Script (paso 2: correos de los bancos),
+// con la dirección de MORA (la que ve el panel) y la llave de esta cuenta.
+app.get("/api/cuentas/gmail-script", (req, res) => {
+  try {
+    res.type("text/plain; charset=utf-8").send(gmailScript.armar(req.query.u, cuentasMovil.getToken()));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
 app.post("/api/cuentas/movimientos", responderCuentas((req) => cuentasMovil.addMovimientoManual(req.body || {})));
 app.put("/api/cuentas/movimientos/:id", responderCuentas((req) => cuentasMovil.editMovimiento(req.params.id, req.body || {})));
 app.delete("/api/cuentas/movimientos/:id", responderCuentas((req) => ({ borrado: cuentasMovil.removeMovimiento(req.params.id) })));

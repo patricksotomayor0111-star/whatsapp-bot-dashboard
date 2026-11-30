@@ -3,8 +3,8 @@ const fs = require("fs");
 const os = require("os");
 
 // "Mis cuentas": los saldos de Yape, Interbank, Sip, BCP y la tarjeta de
-// crédito, llevados solos con los avisos del celular. Con los avisos de
-// verdad que mandó el dueño (30/11).
+// crédito, llevados solos con los avisos del celular. Con el formato de los
+// avisos de verdad (los datos son inventados).
 const CARPETA = fs.mkdtempSync(path.join(os.tmpdir(), "cuentas-"));
 process.env.DATA_DIR = CARPETA;
 fs.mkdirSync(path.join(CARPETA, "users", "prueba"), { recursive: true });
@@ -31,9 +31,9 @@ correrComo("prueba", () => {
   cuentas.addCuenta({ nombre: "Yape", tipo: "billetera", saldoInicial: 100 });
   cuentas.addCuenta({ nombre: "Interbank", tipo: "debito", saldoInicial: 50, palabras: ["interbank", "plin"] });
   cuentas.addCuenta({ nombre: "Sip", tipo: "debito", saldoInicial: 20, palabras: ["sip"] });
-  cuentas.addCuenta({ nombre: "Sip crédito", tipo: "credito", saldoInicial: 0, palabras: ["sip"], ultimos4: ["5921"] });
-  cuentas.addCuenta({ nombre: "BCP", tipo: "debito", saldoInicial: 300, palabras: ["bcp"], ultimos4: "1855" });
-  cuentas.setNombrePropio("Lansf Patrick Sotomayor Lozano");
+  cuentas.addCuenta({ nombre: "Sip crédito", tipo: "credito", saldoInicial: 0, palabras: ["sip"], ultimos4: ["8765"] });
+  cuentas.addCuenta({ nombre: "BCP", tipo: "debito", saldoInicial: 300, palabras: ["bcp"], ultimos4: "4321" });
+  cuentas.setNombrePropio("Carlos Andres Quispe Mamani");
   ok(saldo("Yape") === 100 && saldo("BCP") === 300, "cada cuenta arranca con su saldo");
   let error = null;
   try {
@@ -44,11 +44,11 @@ correrComo("prueba", () => {
   ok(error && /Ya tienes/.test(error), "no deja dos cuentas con el mismo nombre");
 
   // ---------- Yape: te pagan ----------
-  let r = aviso("Yape", "Confirmación de Pago", "Yape! Norma Elizabeth Fuentes Vasquez te envió un pago por S/ 5");
+  let r = aviso("Yape", "Confirmación de Pago", "Yape! Rosa Maria Flores Huaman te envió un pago por S/ 5");
   ok(r.resultado === "anotado" && saldo("Yape") === 105, "\"Norma… te envió un pago por S/ 5\": Yape +5");
   ok(gastosCaja().length === 0 && cashbox.getToday().ganancias === 0, "y no es ganancia ni gasto (la ganancia la anota él)");
-  ok(cuentas.estado().movimientos[0].descripcion === "Norma Elizabeth Fuentes Vasquez", "queda quién pagó");
-  r = cuentas.procesarAviso({ app: "Yape", titulo: "Confirmación de Pago", texto: "Yape! Norma Elizabeth Fuentes Vasquez te envió un pago por S/ 5", ms: t });
+  ok(cuentas.estado().movimientos[0].descripcion === "Rosa Maria Flores Huaman", "queda quién pagó");
+  r = cuentas.procesarAviso({ app: "Yape", titulo: "Confirmación de Pago", texto: "Yape! Rosa Maria Flores Huaman te envió un pago por S/ 5", ms: t });
   ok(r.resultado === "repetido" && saldo("Yape") === 105, "el mismo aviso repetido no suma dos veces");
 
   // ---------- Yape: pagas al local ----------
@@ -56,7 +56,7 @@ correrComo("prueba", () => {
   ok(saldo("Yape") === 55 && gastosCaja().length === 0, "\"Yapeaste S/ 50\": Yape −50, sin gasto (era del cliente)");
 
   // ---------- Entre sus cuentas ----------
-  r = aviso("Interbank", "Interbank", "Lansf Patrick Sotomayor Lozano te ha plineado S/ 1.00");
+  r = aviso("Interbank", "Interbank", "Carlos Andres Quispe Mamani te ha plineado S/ 1.00");
   ok(r.resultado === "transferencia" && saldo("Interbank") === 51, "plin con su propio nombre: Interbank +1, como transferencia");
   let rev = cuentas.estado().porRevisar.find((x) => x.motivo === "transferencia");
   ok(rev, "y pregunta de qué cuenta salió");
@@ -64,21 +64,21 @@ correrComo("prueba", () => {
   cuentas.resolverPorRevisar(rev.id, { accion: "transferencia", cuentaId: yapeId });
   ok(saldo("Yape") === 54 && !cuentas.estado().porRevisar.some((x) => x.id === rev.id), "respondiendo \"de Yape\": Yape −1");
 
-  r = aviso("Sip", "Tarjeta de Débito | Recibiste un pago", "Lansf Patrick Sotomayor Lozano te pagó S/1.00");
+  r = aviso("Sip", "Tarjeta de Débito | Recibiste un pago", "Carlos Andres Quispe Mamani te pagó S/1.00");
   ok(r.resultado === "transferencia" && saldo("Sip") === 21 && saldo("Sip crédito") === 0, "Sip \"Tarjeta de Débito\": va a la Sip de débito, no a la de crédito");
   // La otra mitad llega después (salida de BCP con su nombre): se juntan solas.
-  r = aviso("BCP", "BCP", "Transferiste S/ 1.00 a Lansf Patrick Sotomayor Lozano");
+  r = aviso("BCP", "BCP", "Transferiste S/ 1.00 a Carlos Andres Quispe Mamani");
   const enRevision = cuentas.estado().porRevisar.filter((x) => x.motivo === "transferencia");
   ok(r.resultado === "transferencia" && saldo("BCP") === 299 && enRevision.length === 0, "la salida de BCP se junta con esa entrada: ya no pregunta");
 
   // ---------- Consumo con tarjeta: es gasto ----------
-  r = aviso("Billetera de Google", "IZI*TU MARKET", "PEN 16.54 con Visa •••• 1855");
-  ok(r.resultado === "anotado" && r.cuenta === "BCP" && saldo("BCP") === 282.46, "Billetera de Google, ****1855: BCP −16.54");
+  r = aviso("Billetera de Google", "IZI*TU MARKET", "PEN 16.54 con Visa •••• 4321");
+  ok(r.resultado === "anotado" && r.cuenta === "BCP" && saldo("BCP") === 282.46, "Billetera de Google, ****4321: BCP −16.54");
   let g = gastosCaja();
   ok(g.length === 1 && g[0].monto === 16.54 && /IZI\*TU MARKET/.test(g[0].descripcion), "y se anota como gasto en la caja");
   const lugarBCP = lugares.getAll().find((l) => l.label === "BCP");
   ok(lugarBCP && g[0].lugarId === lugarBCP.id, "en el lugar BCP: no descuenta del efectivo");
-  r = aviso("Gmail", "BCP Notificaciones", "Realizaste un consumo de S/ 16.54 con tu Tarjeta de Débito BCP en IZI*TU MARKET. ************1855");
+  r = aviso("Gmail", "BCP Notificaciones", "Realizaste un consumo de S/ 16.54 con tu Tarjeta de Débito BCP en IZI*TU MARKET. ************4321");
   ok(r.resultado === "unido" && saldo("BCP") === 282.46 && gastosCaja().length === 1, "el mismo consumo avisado por el correo del banco no se duplica");
 
   // Él lo escribe en el grupo: queda el suyo, el automático se va.
@@ -88,13 +88,13 @@ correrComo("prueba", () => {
 
   // Escribió primero y después llegó el aviso: también se unen.
   bot.handleCashboxEntries(bot.parseCashboxMessage("menos 80.20 paradero"));
-  aviso("Gmail", "BCP Notificaciones", "Realizaste un consumo de S/ 80.20 con tu Tarjeta de Débito BCP en RESTAURANTE EL PARADERO. ************1855");
+  aviso("Gmail", "BCP Notificaciones", "Realizaste un consumo de S/ 80.20 con tu Tarjeta de Débito BCP en RESTAURANTE EL PARADERO. ************4321");
   g = gastosCaja().filter((x) => x.monto === 80.2);
   ok(g.length === 1 && g[0].descripcion === "paradero" && g[0].lugarId === lugarBCP.id && saldo("BCP") === 202.26, "escrito antes que el aviso: un solo gasto, y BCP −80.20");
 
   // ---------- Tarjeta de crédito: suma a la deuda ----------
-  aviso("Gmail", "Sip", "Has realizado una transacción con tu Tarjeta de Crédito Sip. Tarjeta Titular: XXXXXXXXXXXX5921 Establecimiento: UPSJB PWCAMPUS Monto: S/. 510.00");
-  ok(saldo("Sip crédito") === 510 && saldo("Sip") === 21, "Sip crédito ****5921: debes S/ 510 (la Sip de débito no cambia)");
+  aviso("Gmail", "Sip", "Has realizado una transacción con tu Tarjeta de Crédito Sip. Tarjeta Titular: XXXXXXXXXXXX8765 Establecimiento: UNIVERSIDAD DEMO Monto: S/. 510.00");
+  ok(saldo("Sip crédito") === 510 && saldo("Sip") === 21, "Sip crédito ****8765: debes S/ 510 (la Sip de débito no cambia)");
   ok(gastosCaja().some((x) => x.monto === 510), "y también es gasto");
   ok(cuentas.estado().totalDeuda === 510, "total que debes en tarjetas: S/ 510");
 
