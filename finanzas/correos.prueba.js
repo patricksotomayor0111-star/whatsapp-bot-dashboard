@@ -100,6 +100,25 @@ correrComo("prueba", () => {
   ok(r.resultado === "anotado" && saldo("Interbank") === 122 && ultimo().descripcion === "FINANCIERA DEMO SAC", "\"Constancia de pago\" FINANCIERA DEMO S/ 250: Interbank −250");
   ok(!gastos().some((x) => x.monto === 250), "un recibo pagado desde la cuenta no se anota solo como gasto (lo anotas tú)");
 
+  // ---------- BCP: transferencia a otro banco (a su propia Sip de débito) ----------
+  // La Sip de débito tiene anotado el 7777 (el número de su cuenta en el
+  // correo de BCP): igual la plata sale de BCP ("Desde Clasica **** 6666").
+  const sipId = cuentas.estado().cuentas.find((c) => c.nombre === "Sip").id;
+  cuentas.editCuenta(sipId, { ultimos4: "5555, 7777" });
+  const antesSip = saldo("Sip");
+  const antesBcp = saldo("BCP");
+  r = correo(BCP, "Constancia de Transferencia a Otros Bancos - Servicio de Notificaciones BCP",
+    "Hola Carlos Andres, Realizaste una transferencia de S/ 68.16 desde tu Clasica. A continuación, te enviamos los datos de tu operación. Montos Monto enviado S/ 68.16 Comisión S/ 0.00 Total cobrado S/ 68.16 " +
+    "Datos de la operación Operación realizada Transferencia a otros bancos Fecha y hora 30 de Noviembre de 2026 - 10:09 AM Enviado a Carlos Andres Quispe M. **** 7777 Banco destino Sip Moneda Soles Tipo de envío Inmediato " +
+    "Desde Clasica **** 6666 Mensaje Canal Banca Móvil BCP Número de operación 5555555 ¿No reconoces esta operación? Comunícate inmediatamente con nosotros al (01) 311-9898 anexo *911 para ayudarte a verificarla.");
+  ok(r.resultado === "transferencia" && Math.round((antesBcp - saldo("BCP")) * 100) === 6816, "BCP \"Realizaste una transferencia de S/ 68.16 desde tu Clasica\": sale de BCP (no de la Sip por el **** 7777)");
+  ok(Math.round((saldo("Sip") - antesSip) * 100) === 6816 && saldo("Sip crédito") === 510, "\"Enviado a\" su nombre, \"Banco destino Sip\": entra a la Sip de débito, no a la de crédito");
+  ok(cuentas.estado().porRevisar.length === 0 && !gastos().some((x) => x.monto === 68.16), "entre sus cuentas: sin preguntar y sin gasto");
+  r = cuentas.procesarAviso({ app: "Sip", titulo: "Tarjeta de Débito | Recibiste un pago", texto: "Carlos Andres Quispe Mamani te pagó S/68.16", ms: t + 60000 });
+  ok(r.resultado === "unido" && Math.round((saldo("Sip") - antesSip) * 100) === 6816, "y cuando la app de Sip avisa que llegaron, no se suman dos veces");
+  r = correo(SIP, "Código de Autenticación de compra Virtual", "Hola, CARLOS QUISPE. para continuar tu compra por S/ 30.00 en: TIENDA DEMO Ingresa este código de seguridad 123456");
+  ok(r.resultado === "no_mueve", "el código para autorizar una compra (aunque diga el monto) no mueve nada");
+
   // ---------- Publicidad del banco ----------
   r = correo(INTERBANK, "¡Gana hasta S/ 500 en compras!", "Aprovecha: paga con tu Tarjeta Interbank y participa en el sorteo de S/ 500. Compra desde S/ 50.");
   ok(r.resultado === "publicidad" && saldo("Interbank") === 122, "la publicidad del banco no mueve nada");

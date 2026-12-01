@@ -119,8 +119,15 @@ function leerMonto(texto) {
 }
 
 // Los últimos 4 de la tarjeta: "****4321", "XXXXXXXXXXXX8765", "•••• 4321", "terminada en 4321".
+// En una transferencia vale el de "Desde Clasica **** 6666" (la cuenta de
+// donde salió), nunca el de "Enviado a … **** 7777" (la cuenta del otro).
+const RE_ULTIMOS4 = /(?:[*•xX·]{2,}\s*|terminad[ao]\s+en\s+|\.{3}\s*)(\d{4})\b/;
+const RE_DESTINO_CON_NUMERO = /\b(?:enviado a|destinatario|beneficiario|cuenta destino|cuenta de destino|celular del beneficiario)\b[^\n]{0,60}?(?:[*•xX·]{2,}\s*|\.{3}\s*)\d{4}\b/gi;
 function leerUltimos4(texto) {
-  const m = String(texto || "").match(/(?:[*•xX·]{2,}\s*|terminad[ao]\s+en\s+|\.{3}\s*)(\d{4})\b/);
+  const t = String(texto || "");
+  const desde = t.match(/\bdesde\b[^\d*•]{0,40}(?:[*•xX·]{2,}\s*)(\d{4})\b/i);
+  if (desde) return desde[1];
+  const m = t.replace(RE_DESTINO_CON_NUMERO, " ").match(RE_ULTIMOS4);
   return m ? m[1] : null;
 }
 
@@ -139,15 +146,17 @@ const NO_ES_CONSUMO = /\b(cuenta cargo|constancia de (?:pago|recarga|transferenc
 // Pagar la tarjeta de crédito: baja la deuda (y sale de otra cuenta suya).
 const PAGO_TARJETA = /\b(pago de (?:tu |la )?tarjeta de credito|pagaste (?:tu|la) tarjeta|pago a (?:tu|la) tarjeta)\b/;
 // Traen plata pero no mueven saldo (se mira el asunto y el comienzo).
-const NO_MUEVE = /\b(estado de cuenta|no adeudo|cancelacion de(?:l)? credito|datos de tu nueva tarjeta|solicitud de retiro)\b/;
+const NO_MUEVE =
+  /\b(estado de cuenta|no adeudo|cancelacion de(?:l)? credito|datos de tu nueva tarjeta|solicitud de retiro|codigo de autenticacion|codigo de seguridad|codigo de verificacion|clave dinamica|agregaste una cuenta)\b/;
 // Publicidad: se mira solo cerca del monto (el pie de los correos reales
 // también dice "sorteos o promociones").
 const PUBLICIDAD = /\b(gana|ganar|sorteo|sorteos|descuento|descuentos|dscto|oferta|ofertas|promocion|promociones|campana|aprovecha|participa|preaprobad[oa]|cashback)\b/;
 // Los correos traen los datos en filas: "Destinatario Carlos A Quispe M",
 // "Nombre del Beneficiario …", "Destino Yape", "Empresa FINANCIERA DEMO".
 const RE_BENEFICIARIO =
-  /(?:nombre del beneficiario|beneficiario|destinatario)\s*:?\s*([A-Za-zÁÉÍÓÚÑáéíóúñ][A-Za-zÁÉÍÓÚÑáéíóúñ.' ]{2,60}?)(?=\s+(?:celular|destino|monto|n[º°o]\.?\s*de|fecha|cuenta|banco|tipo|c[oó]digo|moneda)\b|\s*$)/i;
-const RE_DESTINO = /\bdestino\s*:?\s*([A-Za-zÁÉÍÓÚÑáéíóúñ]{2,20}(?:\s+[A-Za-zÁÉÍÓÚÑáéíóúñ]{2,20})?)(?=\s+(?:monto|fecha|cuenta|c[oó]digo|n[º°o])|\s*$)/i;
+  /(?:nombre del beneficiario|beneficiario|destinatario|enviado a)\s*:?\s*([A-Za-zÁÉÍÓÚÑáéíóúñ][A-Za-zÁÉÍÓÚÑáéíóúñ.' ]{2,60}?)(?=\s*[*•]|\s+(?:celular|destino|monto|n[º°o]\.?\s*de|fecha|cuenta|banco|tipo|c[oó]digo|moneda)\b|\s*$)/i;
+const RE_DESTINO =
+  /\bdestino\s*:?\s*([A-Za-zÁÉÍÓÚÑáéíóúñ]{2,20}(?:\s+[A-Za-zÁÉÍÓÚÑáéíóúñ]{2,20})?)(?=\s+(?:monto|fecha|cuenta|c[oó]digo|n[º°o]|moneda|tipo|mensaje|canal|desde)\b|\s*$)/i;
 const RE_EMPRESA = /\b[Ee]mpresa\s*:?\s*([A-Z0-9][A-Z0-9&.\- ]{2,40}?)(?=\s+(?:[Rr]ecibo|[Ss]ervicio|[Cc][oó]digo|N[º°o]|[Mm]onto|[Ff]echa|[Cc]uenta|[Tt]itular|[Ss]uministro)\b|\s*$)/;
 
 // El pedazo de texto alrededor del primer monto.
@@ -539,7 +548,10 @@ function buscarPareja(mov, tipo, excluirCuentaId) {
 // "Destino Yape" -> la cuenta Yape (si es una sola).
 function cuentaPorNombre(texto, excluirId) {
   const n = normalizar(texto);
-  const candidatas = datos().cuentas.filter((c) => c.id !== excluirId && (c.palabras || []).some((p) => n.includes(p)));
+  let candidatas = datos().cuentas.filter((c) => c.id !== excluirId && (c.palabras || []).some((p) => n.includes(p)));
+  // Sip débito y Sip crédito: la plata que se transfiere entra a la de
+  // débito (pagar la tarjeta llega con su propio correo).
+  if (candidatas.length > 1) candidatas = candidatas.filter((c) => c.tipo !== "credito");
   return candidatas.length === 1 ? candidatas[0] : null;
 }
 
