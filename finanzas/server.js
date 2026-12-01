@@ -28,6 +28,8 @@ const locales = require("./locales");
 const backup = require("./backup");
 const auth = require("./auth");
 const users = require("./users");
+const cuentasMovil = require("./cuentasMovil");
+const gmailScript = require("./gmailScript");
 const contexto = require("./contexto");
 const chatConfig = require("./chatConfig");
 const custodias = require("./custodias");
@@ -78,7 +80,9 @@ app.use(express.json({ limit: "25mb" }));
 // información financiera y el QR de WhatsApp al alcance de cualquiera.
 // "/api/gps*" quedan abiertas solo para contestarle al celular de algún
 // motorizado que todavía tenga Traccar Client prendido (ver más abajo).
-const RUTAS_PUBLICAS = new Set(["/login", "/api/login", "/manifest.json", "/icon-192.png", "/icon-512.png", "/sw.js", "/api/gps", "/api/gps-comando", "/api/gps-token"]);
+// "/movil/*": la app "MORA Avisos" del celular, que entra con su propia
+// llave (ver cuentasMovil.js), no con la sesión del panel.
+const RUTAS_PUBLICAS = new Set(["/login", "/api/login", "/manifest.json", "/icon-192.png", "/icon-512.png", "/sw.js", "/api/gps", "/api/gps-comando", "/api/gps-token", "/movil/avisos", "/movil/ping"]);
 
 // La marca se puede LEER sin sesión (la pantalla de entrada la necesita
 // para pintarse), pero escribirla no: eso pasa por el candado y queda
@@ -166,6 +170,43 @@ app.use((req, res, next) => {
     contexto.marcarOrigen("panel");
     next();
   });
+});
+
+// ---------- Mis cuentas (ver cuentasMovil.js) ----------
+// La app del celular manda los avisos de Yape, bancos y la Billetera de
+// Google. Entra con la llave de una cuenta: se busca de quién es.
+function cuentaDeLlave(token) {
+  if (!token) return null;
+  for (const u of users.getAll()) {
+    if (u.activo === false) continue;
+    if (contexto.correrComo(u.id, () => cuentasMovil.tokenValido(token))) return u.id;
+  }
+  return null;
+}
+
+app.get("/movil/ping", (req, res) => {
+  const userId = cuentaDeLlave(req.query.t);
+  if (!userId) return res.status(401).json({ error: "Llave incorrecta. Vuelve a vincular la app desde MORA (Mis cuentas)." });
+  const u = users.getById(userId);
+  res.json({ ok: true, nombre: (u && (u.nombre || u.usuario)) || "" });
+});
+
+app.post("/movil/avisos", (req, res) => {
+  const userId = cuentaDeLlave(req.query.t || req.get("X-Llave"));
+  if (!userId) return res.status(401).json({ error: "Llave incorrecta. Vuelve a vincular la app desde MORA (Mis cuentas)." });
+  const avisos = Array.isArray(req.body?.avisos) ? req.body.avisos.slice(0, 100) : [];
+  const resultados = contexto.correrComo(userId, () => {
+    contexto.marcarOrigen("avisos");
+    return avisos.map((a) => {
+      try {
+        return cuentasMovil.procesarAviso(a).resultado;
+      } catch (err) {
+        console.error(`[${userId}] No se pudo procesar un aviso:`, err.message);
+        return "error";
+      }
+    });
+  });
+  res.json({ ok: true, resultados });
 });
 
 // Quién soy: lo usa el panel para saludar y para mostrar la
@@ -329,9 +370,62 @@ app.get("/api/bot/chats", (req, res) => {
   res.json({ chats: chatsDisponibles(req.userId), ...chatConfig.getConfig() });
 });
 
+// Panel de "Mis cuentas".
+app.get("/api/cuentas", (req, res) => {
+  const estado = cuentasMovil.estado();
+  // La categoría de cada consumo vive en su gasto de la caja.
+  const categoriaDe = new Map(cashbox.getMovimientos().map((m) => [m.id, m.categoriaId || ""]));
+  estado.movimientos = estado.movimientos.map((m) => (m.gastoId ? { ...m, categoriaId: categoriaDe.get(m.gastoId) || "" } : m));
+  res.json({
+    ...estado,
+    tipos: cuentasMovil.TIPOS,
+    token: cuentasMovil.getToken(),
+    categorias: budgetCategories.getAllCategorias().map((c) => ({ id: c.id, label: c.label })),
+  });
+});
+
+const responderCuentas = (fn) => (req, res) => {
+  try {
+    const resultado = fn(req);
+    res.json({ ok: true, ...(resultado && typeof resultado === "object" ? { resultado } : {}) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+};
+
+app.post("/api/cuentas", responderCuentas((req) => cuentasMovil.addCuenta(req.body || {})));
+app.post("/api/cuentas/nombre", responderCuentas((req) => ({ nombre: cuentasMovil.setNombrePropio(req.body?.nombre) })));
+app.post("/api/cuentas/llave-nueva", responderCuentas(() => ({ token: cuentasMovil.cambiarToken() })));
+app.post("/api/cuentas/remitentes", responderCuentas((req) => ({ extra: cuentasMovil.setRemitentesExtra(req.body?.extra) })));
+// El código para pegar en Google Apps Script (paso 2: correos de los bancos),
+// con la dirección de MORA (la que ve el panel) y la llave de esta cuenta.
+app.get("/api/cuentas/gmail-script", (req, res) => {
+  try {
+    res.type("text/plain; charset=utf-8").send(gmailScript.armar(req.query.u, cuentasMovil.getToken()));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+app.post("/api/cuentas/movimientos", responderCuentas((req) => cuentasMovil.addMovimientoManual(req.body || {})));
+app.put("/api/cuentas/movimientos/:id", responderCuentas((req) => cuentasMovil.editMovimiento(req.params.id, req.body || {})));
+app.delete("/api/cuentas/movimientos/:id", responderCuentas((req) => ({ borrado: cuentasMovil.removeMovimiento(req.params.id) })));
+app.post("/api/cuentas/revisar/:id", responderCuentas((req) => ({ hecho: cuentasMovil.resolverPorRevisar(req.params.id, req.body || {}) })));
+app.put("/api/cuentas/:id", responderCuentas((req) => cuentasMovil.editCuenta(req.params.id, req.body || {})));
+app.delete("/api/cuentas/:id", responderCuentas((req) => ({ borrada: cuentasMovil.removeCuenta(req.params.id) })));
+app.post("/api/cuentas/:id/ajustar", responderCuentas((req) => ({ saldo: cuentasMovil.ajustarSaldo(req.params.id, req.body?.saldo) })));
+
+// El instalador de la app "MORA Avisos" (con la sesión del panel).
+const MORA_AVISOS_APK = path.join(__dirname, "mora-avisos-app", "dist", "mora-avisos.apk");
+app.get("/movil/app.apk", (req, res) => {
+  if (!fsSync.existsSync(MORA_AVISOS_APK)) return res.status(404).send("Todavía no está la app.");
+  res.setHeader("Content-Type", "application/vnd.android.package-archive");
+  res.download(MORA_AVISOS_APK, "mora-avisos.apk");
+});
+
 app.post("/api/bot/chats", (req, res) => {
   if (req.body?.chatCaja !== undefined) chatConfig.setChatCaja(req.body.chatCaja);
   if (req.body?.chatPrecios !== undefined) chatConfig.setChatPrecios(req.body.chatPrecios);
+  if (req.body?.avisoSinGanancias !== undefined) chatConfig.setAvisoSinGanancias(req.body.avisoSinGanancias);
   res.json({ ok: true, ...chatConfig.getConfig() });
 });
 
@@ -1661,27 +1755,50 @@ app.post("/api/reminders/:id/pagado", (req, res) => {
     if (!recordatorio) return res.status(404).json({ error: "Recordatorio inexistente." });
 
     const montoNum = Number(req.body?.monto);
-    const monto = Number.isFinite(montoNum) && montoNum > 0 ? montoNum : recordatorio.monto;
+    const monto = Number.isFinite(montoNum) && montoNum > 0 ? montoNum : reminders.deudaDe(recordatorio);
+    // "abono": pagó una parte, la cuota sigue pendiente por lo que falta.
+    // "terminar": con este pago terminó de pagarlo (ya no avisa).
+    const abono = req.body?.abono === true;
+    const terminar = req.body?.terminar === true;
 
     const { gastoExistente, respuesta } = decidirGastoDelPago(req, monto);
     if (respuesta) return res.status(respuesta.status).json(respuesta.body);
     const registrado = !gastoExistente;
     const gastoId = registrado ? cashbox.addGasto(monto, recordatorio.label) : gastoExistente.id;
 
-    reminders.marcarPagado(req.params.id, {
+    const info = {
       monto,
       registrado,
       gastoExistente: gastoExistente ? gastoExistente.descripcion || "" : null,
       gastoId,
       origen: "panel",
-    });
+    };
+    let detalle = "";
+    let hecho;
+    if (abono) {
+      hecho = reminders.registrarAbono(req.params.id, monto, info);
+      detalle = hecho.completo
+        ? `Con este abono completaste la cuota del ${listaFechas([hecho.vence])}.`
+        : `Fue un abono: falta ${formatSoles(hecho.falta)} para completar la cuota del ${listaFechas([hecho.vence])}.`;
+    } else {
+      hecho = reminders.marcarPagado(req.params.id, info);
+    }
+    let terminado = Boolean(hecho.prestamoSaldado);
+    if (terminar && !terminado) {
+      reminders.terminarPendiente(req.params.id);
+      terminado = true;
+    }
+    if (terminado) detalle += (detalle ? "\n" : "") + `🎉 Terminaste de pagar "${recordatorio.label}": ya no te aviso ni cuenta en tu meta.`;
 
-    const aviso = registrado
-      ? `✅ Marcaste "${recordatorio.label}" como pagado desde el panel.\n📉 Registré el gasto por ${formatSoles(monto)}.\nNo hace falta que lo escribas acá.`
-      : `✅ Marcaste "${recordatorio.label}" como pagado desde el panel.\nMe confirmaste que ya estaba anotado (${describirGasto(gastoExistente)}), así que no registré nada para no duplicarlo.`;
+    const que = abono ? `un abono a "${recordatorio.label}"` : `"${recordatorio.label}" como pagado`;
+    const aviso =
+      (registrado
+        ? `✅ Marcaste ${que} desde el panel.\n📉 Registré el gasto por ${formatSoles(monto)}.\nNo hace falta que lo escribas acá.`
+        : `✅ Marcaste ${que} desde el panel.\nMe confirmaste que ya estaba anotado (${describirGasto(gastoExistente)}), así que no registré nada para no duplicarlo.`) +
+      (detalle ? "\n" + detalle : "");
     avisarAlGrupo(req.userId, aviso).catch((err) => console.error("No se pudo avisar al grupo:", err.message));
 
-    res.json({ ok: true, registrado, gastoExistente });
+    res.json({ ok: true, registrado, gastoExistente, abono: abono ? { falta: hecho.falta, completo: hecho.completo } : null, terminado });
   } catch (err) {
     res.status(400).json({ error: err.message });
   }
@@ -1746,6 +1863,36 @@ app.get("/api/reminders/historial", (req, res) => {
 // Deshace el último "Ya pagué" (con todas sus cuotas, si fue adelantado). Solo
 // reabre el aviso; el gasto que haya quedado en la caja se corrige aparte
 // desde Movimientos.
+// Deshacer CUALQUIER pago de "Pagos que marcaste" (ver reminders.deshacerPago):
+// primero se pide qué pasaría, para preguntar; después se deshace. Si el
+// gasto lo había anotado MORA ("Ya pagué") y se pide, también se borra de
+// la caja; lo que escribiste tú (en el grupo, o que ya estaba) no se toca.
+app.get("/api/reminders/pagos/:lote", (req, res) => {
+  const previa = reminders.previaDeshacer(req.params.lote);
+  if (!previa) return res.status(404).json({ error: "Ese pago ya no está en el historial." });
+  res.json(previa);
+});
+
+app.post("/api/reminders/pagos/:lote/deshacer", (req, res) => {
+  try {
+    const hecho = reminders.deshacerPago(req.params.lote);
+    const gastosBorrados = [];
+    const gastosNoEncontrados = [];
+    if (req.body?.borrarGasto) {
+      const vistos = new Set();
+      for (const d of hecho.deshechos) {
+        if (!d.gastoDeMora || vistos.has(d.gastoId)) continue;
+        vistos.add(d.gastoId);
+        if (cashbox.removeMovimientoPorId(d.gastoId)) gastosBorrados.push(d.monto);
+        else gastosNoEncontrados.push(d.monto);
+      }
+    }
+    res.json({ ok: true, ...hecho, gastosBorrados, gastosNoEncontrados });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
 app.post("/api/reminders/:id/desmarcar", (req, res) => {
   try {
     reminders.desmarcarPagado(req.params.id);

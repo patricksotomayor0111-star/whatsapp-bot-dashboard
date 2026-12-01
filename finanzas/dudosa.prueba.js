@@ -110,7 +110,9 @@ const gastado = () => como(() => cashbox.getToday().gastos);
   ({ nuevos } = await escribir("50 - 10 Interbank"));
   ok(!nuevos.some((e) => e.contenido.text && e.contenido.text.startsWith("🤔")), "la próxima vez ya no pregunta: es una cuenta");
   // Antes la reacción nunca salía: usaba una variable que no existía ahí.
-  ok(nuevos.some((e) => e.contenido.react?.text === "✅"), "y le pone ✅ al mensaje anotado");
+  // Ahora una anotación (no suma ni resta) lleva 📝, no ✅: con ✅ parecía
+  // que había entrado a la caja.
+  ok(nuevos.some((e) => e.contenido.react?.text === "📝"), "y le pone 📝 (anotación, no entra a la caja)");
 
   // ---------- Responder sin citar (una sola pregunta abierta) ----------
   ({ nuevos } = await escribir("20x3 almuerzo"));

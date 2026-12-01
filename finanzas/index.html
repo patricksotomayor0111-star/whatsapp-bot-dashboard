@@ -65,10 +65,13 @@
           </div>
           <h1 class="text-[17px] font-bold tracking-tight text-slate-900 leading-none">Finanzas</h1>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-1">
           <button id="openReminders" aria-label="Pendientes" class="btn-tap relative w-10 h-10 rounded-2xl flex items-center justify-center text-slate-600 hover:bg-slate-100 active:scale-90 transition-all duration-200">
             <i class="fa-solid fa-bell text-lg"></i>
             <span id="reminderBadge" class="hidden absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-brand-red text-white text-[10px] font-bold flex items-center justify-center leading-none">0</span>
+          </button>
+          <button id="openBancos" aria-label="Mis cuentas" class="btn-tap w-10 h-10 rounded-2xl flex items-center justify-center text-slate-600 hover:bg-slate-100 active:scale-90 transition-all duration-200">
+            <i class="fa-solid fa-building-columns text-lg"></i>
           </button>
           <button id="openCuentas" aria-label="Mi cuenta" class="btn-tap w-10 h-10 rounded-2xl flex items-center justify-center text-slate-600 hover:bg-slate-100 active:scale-90 transition-all duration-200">
             <i class="fa-solid fa-users text-lg"></i>
@@ -779,6 +782,10 @@
         <p class="text-xs text-slate-400 mt-1 mb-2">Te avisa en tu celular si no llegaste a la meta del día o si tienes pagos pendientes, aunque tengas la pantalla bloqueada.</p>
         <button id="togglePushBtn" class="w-full rounded-xl px-4 py-2.5 text-sm font-semibold bg-amber-500 text-white active:scale-95 transition-all">🔔 Activar notificaciones</button>
         <p id="pushStatus" class="text-xs text-slate-400 mt-2"></p>
+        <label class="flex items-start gap-2 mt-3 text-xs text-slate-600">
+          <input id="avisoSinGananciasCheck" type="checkbox" checked class="mt-0.5 w-4 h-4 accent-amber-500 shrink-0" />
+          <span><b>Aviso a las 10 pm por WhatsApp</b> si en un día de trabajo no anotaste ninguna ganancia (los días libres no avisa).</span>
+        </label>
           </section>
 
           <!-- Respaldo -->
@@ -1149,6 +1156,87 @@
       </div>
       <div id="desgloseCuerpo" class="flex-1 overflow-y-auto px-5 py-4 space-y-4"></div>
     </div>
+    <!-- Mis cuentas: saldos de Yape, bancos y tarjetas, llevados solos con los avisos del celular (ver cuentasMovil.js) -->
+    <div id="bancosOverlay" class="fixed inset-0 bg-brand-bg z-50 hidden flex-col">
+      <div class="flex items-center justify-between px-5 py-4 border-b border-slate-100 bg-white">
+        <span class="font-bold text-slate-900">🏦 Mis cuentas</span>
+        <button id="closeBancos" class="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-slate-100 active:scale-90 transition-all">
+          <i class="fa-solid fa-xmark text-lg text-slate-500"></i>
+        </button>
+      </div>
+      <div class="flex-1 overflow-y-auto px-5 py-5 space-y-6">
+        <p class="text-xs text-slate-400">Cada cuenta arranca con el saldo que pongas y se suma y resta sola con los avisos de tu celular (app <b>MORA Avisos</b>). Yape y Plin solo mueven el saldo: no son ganancia ni gasto. Un consumo con tarjeta también se anota como gasto en tu caja (si lo escribes en el grupo, no se duplica).</p>
+        <div id="bancosTotales" class="grid grid-cols-2 gap-2"></div>
+        <section id="bancosRevisarCard" class="hidden">
+          <p class="eyebrow text-amber-600"><i class="fa-solid fa-magnifying-glass"></i> POR REVISAR</p>
+          <p class="text-xs text-slate-400 mt-1 mb-2">Avisos que no pude saber solo de qué cuenta eran, o si entró o salió.</p>
+          <div id="bancosRevisar" class="space-y-2"></div>
+        </section>
+        <section>
+          <p class="eyebrow text-brand-green"><i class="fa-solid fa-building-columns"></i> TUS CUENTAS</p>
+          <div id="bancosLista" class="space-y-2 mt-2"></div>
+          <button id="bancosNuevaBtn" class="w-full mt-2 rounded-xl px-4 py-2.5 text-sm font-semibold bg-brand-green text-white active:scale-95 transition-all">＋ Agregar cuenta</button>
+          <div id="bancosNuevaForm" class="hidden mt-2"></div>
+        </section>
+        <section>
+          <div class="flex items-center justify-between gap-2">
+            <p class="eyebrow text-slate-600"><i class="fa-solid fa-list"></i> MOVIMIENTOS</p>
+            <button id="bancosAddMovBtn" class="shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold bg-slate-800 text-white active:scale-95">＋ Añadir</button>
+          </div>
+          <div id="bancosAddMovForm" class="hidden mt-2"></div>
+          <select id="bancosFiltro" class="w-full mt-2 bg-white rounded-xl px-3 py-2 text-sm border border-slate-200"></select>
+          <div id="bancosMovs" class="space-y-1.5 mt-2"></div>
+        </section>
+        <section class="card bg-white border border-slate-100 py-3">
+          <p class="eyebrow text-slate-600"><i class="fa-solid fa-mobile-screen"></i> APP DEL CELULAR</p>
+          <p id="bancosApp" class="text-xs text-slate-500 mt-1"></p>
+          <div class="grid grid-cols-1 gap-2 mt-2">
+            <a href="/movil/app.apk" class="block text-center rounded-xl px-4 py-2.5 text-sm font-semibold bg-slate-800 text-white active:scale-95"><i class="fa-solid fa-download"></i> 1. Descargar MORA Avisos</a>
+            <a id="bancosVincularBtn" href="#" class="block text-center rounded-xl px-4 py-2.5 text-sm font-semibold bg-brand-green text-white active:scale-95"><i class="fa-solid fa-link"></i> 2. Vincular la app (desde este celular)</a>
+          </div>
+          <p class="text-xs font-semibold text-slate-600 mt-3">Tu nombre (como sale en Yape, Plin y los bancos)</p>
+          <p class="text-[11px] text-slate-400">Cuando un aviso trae tu nombre, es plata que pasaste entre tus cuentas: resta de una y suma en la otra, sin ser entrada ni gasto.</p>
+          <div class="flex gap-2 mt-1">
+            <input id="bancosNombrePropio" type="text" placeholder="Ej: Juan Carlos Pérez Rojas" class="flex-1 min-w-0 bg-white rounded-xl px-3 py-2 text-sm border border-slate-200" />
+            <button id="bancosNombreBtn" class="shrink-0 rounded-xl px-3 py-2 text-xs font-semibold bg-brand-green text-white">Guardar</button>
+          </div>
+          <details class="mt-3 text-xs text-slate-500">
+            <summary class="cursor-pointer select-none">Vincular a mano (si el botón 2 no abre la app)</summary>
+            <p class="mt-2 font-semibold text-slate-600">Dirección</p>
+            <input id="bancosUrl" readonly class="w-full bg-slate-50 rounded-lg px-2 py-1.5 border border-slate-200" />
+            <p class="mt-2 font-semibold text-slate-600">Llave</p>
+            <input id="bancosLlave" readonly class="w-full bg-slate-50 rounded-lg px-2 py-1.5 border border-slate-200" />
+            <button id="bancosLlaveNueva" class="mt-3 rounded-lg px-3 py-1.5 font-semibold bg-rose-50 text-brand-red">Cambiar la llave (desconecta la app y el Gmail)</button>
+          </details>
+        </section>
+        <section class="card bg-white border border-slate-100 py-3">
+          <p class="eyebrow text-slate-600"><i class="fa-solid fa-envelope"></i> CORREOS DE TUS BANCOS (GMAIL)</p>
+          <p id="bancosCorreoEstado" class="text-xs text-slate-500 mt-1"></p>
+          <p class="text-xs text-slate-500 mt-2">Yape te manda un correo por cada yapeo que haces, Interbank por cada Plin, y BCP y Sip por cada consumo y pago. Esos correos casi nunca suenan en el celular, así que un programita en tu Gmail los lee cada 5 minutos y los manda acá. Solo lee: no borra ni manda nada.</p>
+          <ol class="text-xs text-slate-600 mt-2 space-y-1.5 list-decimal pl-4">
+            <li>Toca <b>Copiar el código</b>.</li>
+            <li>Toca <b>Abrir Google Apps Script</b> y entra con el Gmail donde te llegan los correos del banco. En el celular: en Chrome toca ⋮ y marca <b>"Sitio de escritorio"</b> (o hazlo desde una computadora).</li>
+            <li>Borra todo lo que aparece escrito, pega el código y toca 💾 <b>Guardar</b>.</li>
+            <li>Arriba, en la lista de funciones, elige <b>instalar</b> y toca ▶ <b>Ejecutar</b>.</li>
+            <li>Google pide permiso: <b>Revisar permisos</b> → tu cuenta → <b>Configuración avanzada</b> → <b>Ir a… (no seguro)</b> → <b>Permitir</b>. Dice "no seguro" porque el programa es tuyo y no de una empresa.</li>
+          </ol>
+          <div class="grid grid-cols-1 gap-2 mt-3">
+            <button id="bancosCopiarScript" class="rounded-xl px-4 py-2.5 text-sm font-semibold bg-slate-800 text-white active:scale-95"><i class="fa-solid fa-copy"></i> 1. Copiar el código</button>
+            <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener" class="block text-center rounded-xl px-4 py-2.5 text-sm font-semibold bg-brand-green text-white active:scale-95"><i class="fa-brands fa-google"></i> 2. Abrir Google Apps Script</a>
+          </div>
+          <textarea id="bancosScriptTexto" readonly class="hidden w-full mt-2 h-40 text-[10px] font-mono bg-slate-50 rounded-lg p-2 border border-slate-200"></textarea>
+          <p class="text-xs font-semibold text-slate-600 mt-4">Bancos que leo</p>
+          <p id="bancosRemitentes" class="text-[11px] text-slate-500 mt-0.5"></p>
+          <div id="bancosRemitentesExtra" class="flex gap-1.5 flex-wrap mt-1"></div>
+          <div id="bancosRemitentesVistosCard" class="hidden mt-3">
+            <p class="text-xs font-semibold text-amber-700">Correos con plata que todavía no leo</p>
+            <p class="text-[11px] text-slate-400">Si es de un banco o billetera tuya, tócalo para leer sus correos desde ahora.</p>
+            <div id="bancosRemitentesVistos" class="space-y-1.5 mt-1"></div>
+          </div>
+        </section>
+      </div>
+    </div>
+
     <div id="remindersOverlay" class="fixed inset-0 bg-brand-bg z-50 hidden flex-col">
       <div class="flex items-center justify-between px-5 py-4 border-b border-slate-100 bg-white">
         <span class="font-bold text-slate-900">🔔 Pendientes</span>
@@ -1210,7 +1298,7 @@
         <!-- Análisis: qué pagos marcados quedaron registrados en la caja -->
         <section class="pt-4 border-t border-slate-100">
           <p class="eyebrow text-brand-green"><i class="fa-solid fa-clipboard-check"></i> PAGOS QUE MARCASTE</p>
-          <p class="text-xs text-slate-400 mt-1 mb-2">Cada vez que tocas "Ya pagué", se revisa si ese gasto ya estaba en la caja. Si faltaba, se registra solo y se avisa en el grupo.</p>
+          <p class="text-xs text-slate-400 mt-1 mb-2">Cada vez que tocas "Ya pagué", se revisa si ese gasto ya estaba en la caja. Si faltaba, se registra solo y se avisa en el grupo. Si uno se marcó por error, tócale <b>Deshacer</b>: esa cuota vuelve a quedar pendiente.</p>
           <div id="historialPagosList" class="space-y-2"></div>
           <p id="historialPagosEmpty" class="hidden text-center text-xs text-slate-400 py-4">Todavía no marcaste ningún pago.</p>
         </section>

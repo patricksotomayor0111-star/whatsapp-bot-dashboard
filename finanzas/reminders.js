@@ -228,7 +228,7 @@ function getPendientes() {
   const lista = [];
   datos().reminders.forEach((r) => {
     const due = estaPendiente(r, hoy);
-    if (due) lista.push({ id: r.id, label: r.label, monto: r.monto, vence: due, dias: diasEntre(hoy, due) });
+    if (due) lista.push({ id: r.id, label: r.label, monto: r.abono && r.abono.vence === due ? deudaDe(r) : r.monto, vence: due, dias: diasEntre(hoy, due) });
   });
   // Los más urgentes (vencidos / de hoy) primero.
   lista.sort((a, b) => a.vence.localeCompare(b.vence));
@@ -280,6 +280,8 @@ function getAll() {
         // Las cuotas que se pueden adelantar, y cuántas caen en este mes.
         siguientes: porPagar,
         hastaFinDeMes: porPagar.filter((f) => f <= finDeMes).length,
+        // Lo abonado a una cuota que todavía no se completa.
+        abono: r.abono ? { vence: r.abono.vence, pagado: r.abono.pagado, falta: deudaDe(r) } : null,
         // El último pago marcado, para poder decir qué se deshace.
         ultimoPago: ultimo ? { fecha: ultimo.fecha, cuotas: ultimo.cuotas, monto: ultimo.monto, hasta: ultimo.hasta } : null,
       };
@@ -480,23 +482,122 @@ function cicloMarcable(r, hoy) {
 // Se exige que el monto se parezca al configurado (de la mitad para
 // arriba) para que un gasto chico que comparte la palabra —ej. "menos 20
 // terreno"— no apague el aviso de un pago de S/500.
+//
+// Si se parecen varios, decide analizarGasto (abajo); acá queda lo que se
+// marca solo sin preguntar.
 function buscarPendientePorGasto(descripcion, monto) {
+  const a = analizarGasto(descripcion, monto);
+  return a && a.tipo === "marcar" ? { reminder: a.reminder, vence: a.vence } : null;
+}
+
+// Qué hacer con un gasto escrito en el grupo ("menos 50 junta"):
+//   { tipo: "marcar", reminder, vence, cuotas }  -> se marca solo (una o
+//        varias cuotas justas: "menos 300 junta" = 3 de 100);
+//   { tipo: "cual", candidatos }  -> se parece a dos o más y el monto no
+//        dice cuál: se pregunta (antes ganaba el primero de la lista, y
+//        "menos 50 junta" de otra junta marcó la Junta de 100);
+//   { tipo: "abono", reminder, vence, debe }  -> pagó bastante menos que la
+//        cuota: se pregunta si fue un abono;
+//   { tipo: "termino", reminder }  -> no hay cuota por marcar pero pagó
+//        mucho, o dice "total"/"cancelado": se pregunta si terminó de pagarlo;
+//   null -> nada que ver con un pendiente.
+// "preguntarTermino" va en "marcar" cuando además conviene preguntar si con
+// ese pago terminó (pagó mucho más que la cuota, o lo dice el mensaje).
+const PALABRAS_DE_TERMINO = /\b(total|cancel\w*|liquid\w*|termin\w*|saldad\w*)\b/;
+const ABONO_MINIMO = 0.3; // menos del 30% de la cuota no se toma como abono
+const ABONO_MAXIMO = 0.85; // del 85% para arriba es la cuota (recibos que varían)
+const MUCHO_MAS = 1.5;
+
+function analizarGasto(descripcion, monto) {
   const desc = normalizeText(descripcion);
-  if (!desc.trim()) return null;
+  const montoNum = Number(monto) || 0;
+  if (!desc.trim() || !(montoNum > 0)) return null;
+  const hoy = fechaLabelPeru();
+  const diceQueTermino = PALABRAS_DE_TERMINO.test(desc);
+
+  const candidatos = [];
+  datos().reminders.forEach((r, orden) => {
+    if (r.activo === false || yaTermino(r, hoy)) return;
+    const { encontradas, todas } = coincidenciaConPendiente(r.label, descripcion);
+    if (!encontradas.length) return;
+    const debe = deudaDe(r);
+    const exacto = montoParecido(montoNum, debe);
+    // Varias cuotas justas solo con el nombre entero: "menos 2842.75 caja
+    // cuzco Patrick" casi cuadraba con 5 cuotas de "Mi banco Patrick" por
+    // compartir "Patrick".
+    const cuotas = exacto ? 1 : todas ? cuotasQueCubre(r, montoNum) : 1;
+    const multiplo = !exacto && cuotas > 1;
+    // Con parte del nombre hace falta que el monto sea el de la cuota, para
+    // no dar por pagado un pendiente que no toca.
+    if (!todas && !exacto) return;
+    candidatos.push({ reminder: r, vence: cicloMarcable(r, hoy), todas, exacto, multiplo, cuotas, debe, orden, palabras: encontradas.length });
+  });
+  if (!candidatos.length) return null;
+
+  const marcables = candidatos.filter((c) => c.vence);
+  if (!marcables.length) {
+    // Nada por marcar (ya está pagado lo que vence): si pagó mucho o dice que
+    // terminó, puede ser que haya cancelado todo el préstamo.
+    const grande = candidatos.find((c) => c.todas && (diceQueTermino || montoNum >= c.reminder.monto * MUCHO_MAS));
+    return grande ? { tipo: "termino", reminder: grande.reminder } : null;
+  }
+
+  const fuerza = (c) => (c.exacto ? (c.todas ? 3 : 2) : c.multiplo ? 1 : 0);
+  const distancia = (c) => (c.debe > 0 ? Math.abs(montoNum - c.debe) / c.debe : Infinity);
+  // Primero el que coincide en monto; después el que nombra más palabras
+  // ("menos 75 junta ana" es la Junta Ana, no la Junta).
+  marcables.sort(
+    (a, b) =>
+      fuerza(b) - fuerza(a) ||
+      b.palabras - a.palabras ||
+      (a.todas === b.todas ? 0 : a.todas ? -1 : 1) ||
+      distancia(a) - distancia(b) ||
+      a.orden - b.orden
+  );
+  // Igual de parecidos ("Luz casa" y "Luz tienda", los dos de S/ 80, con
+  // "menos 80 luz"): mejor preguntar que marcar el que no era.
+  const [primero, segundo] = marcables;
+  if (segundo && fuerza(primero) === fuerza(segundo) && primero.palabras === segundo.palabras) {
+    return { tipo: "cual", candidatos: marcables.slice(0, 4).map((c) => ({ reminder: c.reminder, vence: c.vence })) };
+  }
+
+  const top = marcables[0];
+  if (top.exacto || top.multiplo) {
+    return { tipo: "marcar", reminder: top.reminder, vence: top.vence, cuotas: top.cuotas, preguntarTermino: diceQueTermino };
+  }
+  const proporcion = montoNum / (top.debe || 1);
+  if (proporcion < ABONO_MINIMO) return null;
+  if (proporcion < ABONO_MAXIMO) return { tipo: "abono", reminder: top.reminder, vence: top.vence, debe: top.debe };
+  // Más que la cuota pero no un múltiplo justo: es esa cuota (como siempre).
+  return {
+    tipo: "marcar",
+    reminder: top.reminder,
+    vence: top.vence,
+    cuotas: 1,
+    preguntarTermino: diceQueTermino || proporcion >= MUCHO_MAS,
+  };
+}
+
+// Lo mismo que analizarGasto, para un pendiente ya elegido (después de que
+// el bot preguntó "¿de cuál es?"). "nada" si ya no hay cuota por marcar.
+function analizarPara(id, descripcion, monto) {
+  const r = datos().reminders.find((x) => x.id === id);
+  if (!r) return null;
   const hoy = fechaLabelPeru();
   const montoNum = Number(monto) || 0;
-
-  for (const r of datos().reminders) {
-    const { encontradas, todas } = coincidenciaConPendiente(r.label, descripcion);
-    if (!encontradas.length) continue;
-    // Mismo criterio que al reves: con parte del nombre hace falta que el
-    // monto acompane, para no dar por pagado un pendiente que no toca.
-    if (!todas && !montoParecido(montoNum, r.monto)) continue;
-    if (r.monto > 0 && montoNum < r.monto * FRACCION_MONTO_MINIMA) continue;
-    const vence = cicloMarcable(r, hoy);
-    if (vence) return { reminder: r, vence };
+  const diceQueTermino = PALABRAS_DE_TERMINO.test(normalizeText(descripcion));
+  const vence = cicloMarcable(r, hoy);
+  if (!vence) {
+    return { tipo: diceQueTermino || montoNum >= r.monto * MUCHO_MAS ? "termino" : "nada", reminder: r };
   }
-  return null;
+  const debe = deudaDe(r);
+  if (montoParecido(montoNum, debe)) return { tipo: "marcar", reminder: r, vence, cuotas: 1, preguntarTermino: diceQueTermino };
+  const cuotas = cuotasQueCubre(r, montoNum);
+  if (cuotas > 1) return { tipo: "marcar", reminder: r, vence, cuotas, preguntarTermino: diceQueTermino };
+  const proporcion = montoNum / (debe || 1);
+  // Lo eligió él: cualquier monto menor puede ser un abono.
+  if (proporcion < ABONO_MAXIMO) return { tipo: "abono", reminder: r, vence, debe };
+  return { tipo: "marcar", reminder: r, vence, cuotas: 1, preguntarTermino: diceQueTermino || proporcion >= MUCHO_MAS };
 }
 
 // Vuelve a dejar un pago como no pagado (por si se marcó por error). Ojo:
@@ -506,28 +607,124 @@ function buscarPendientePorGasto(descripcion, monto) {
 // vuelve el pendiente a como estaba antes y, si ese pago había descontado de
 // un préstamo, lo devuelve. Los pagos viejos (de antes de guardar el "antes")
 // se deshacen como siempre: el pendiente vuelve a quedar sin pagar.
+// Saca un pago (lote) del historial y deja el pendiente como estaba justo
+// antes de ese pago (y devuelve lo que había descontado de un préstamo).
+// Solo vale para el último lote de ese pendiente: para uno del medio, antes
+// hay que deshacer los que vinieron después (ver deshacerPago).
+// Cómo estaba el pendiente antes de un pago: lo que "Deshacer" restaura.
+function antesDe(r) {
+  return {
+    lastPaidCycle: r.lastPaidCycle || null,
+    activo: r.activo !== false,
+    fechaFin: r.fechaFin || null,
+    abono: r.abono ? { ...r.abono } : null,
+  };
+}
+
+function deshacerUnLote(r, lote) {
+  const primero = datos().pagosMarcados.find((p) => p.lote === lote && p.antes);
+  if (primero && r) {
+    const antes = primero.antes;
+    r.lastPaidCycle = antes.lastPaidCycle;
+    r.activo = antes.activo;
+    // Los pagos viejos no guardaban esto: ahí no se toca.
+    if ("fechaFin" in antes) {
+      if (antes.fechaFin) r.fechaFin = antes.fechaFin;
+      else delete r.fechaFin;
+    }
+    if ("abono" in antes) {
+      if (antes.abono) r.abono = { ...antes.abono };
+      else delete r.abono;
+    }
+  }
+  if (primero && primero.prestamo) {
+    try {
+      require("./prestamos").quitarPago(primero.prestamo.id, primero.prestamo.pagoId);
+    } catch (err) {
+      console.error("No se pudo devolver el pago al préstamo:", err.message);
+    }
+  }
+  datos().pagosMarcados = datos().pagosMarcados.filter((p) => p.lote !== lote);
+}
+
 function desmarcarPagado(id) {
   const r = datos().reminders.find((x) => x.id === id);
   if (!r) throw new Error("Recordatorio inexistente: " + id);
   const ultimo = ultimoLote(id);
   const primero = ultimo ? datos().pagosMarcados.find((p) => p.lote === ultimo.lote && p.antes) : null;
   if (primero) {
-    r.lastPaidCycle = primero.antes.lastPaidCycle;
-    r.activo = primero.antes.activo;
-    if (primero.prestamo) {
-      try {
-        require("./prestamos").quitarPago(primero.prestamo.id, primero.prestamo.pagoId);
-      } catch (err) {
-        console.error("No se pudo devolver el pago al préstamo:", err.message);
-      }
-    }
-    datos().pagosMarcados = datos().pagosMarcados.filter((p) => p.lote !== ultimo.lote);
+    deshacerUnLote(r, ultimo.lote);
   } else {
     r.lastPaidCycle = null;
     if (r.tipo === "unica") r.activo = true;
   }
   save();
   return r;
+}
+
+// ---------- Deshacer CUALQUIER pago, en cualquier momento ----------
+// El botón ↺ de cada pendiente solo deshace el último pago, y desaparece
+// cuando el pendiente vuelve a vencer. Desde "Pagos que marcaste" se puede
+// deshacer cualquiera: el caso real fue "menos 50 junta" (de OTRA junta)
+// que marcó la Junta de S/ 100; había que poder volver atrás ese pago.
+//
+// MORA guarda "pagado hasta tal fecha", no cuota por cuota: no puede quedar
+// un hueco (pagada la del 1/12 y no la del 24/11). Por eso, si después de
+// ese pago hubo otros del mismo pendiente, se deshacen también, del más
+// nuevo al más viejo, y al final queda como estaba antes de ese pago.
+
+// Los lotes que se deshacen al deshacer este: él y los que vinieron después
+// del mismo pendiente, en orden. null si ese pago ya no está.
+function lotesDesde(lote) {
+  const lista = datos().pagosMarcados;
+  const desde = lista.findIndex((p) => p.lote === lote);
+  if (!lote || desde === -1) return null;
+  const id = lista[desde].id;
+  const lotes = [];
+  for (let i = desde; i < lista.length; i++) {
+    const p = lista[i];
+    if (p.id === id && p.lote && !lotes.includes(p.lote)) lotes.push(p.lote);
+  }
+  return { id, lotes };
+}
+
+function resumenLote(lote) {
+  const delLote = datos().pagosMarcados.filter((p) => p.lote === lote);
+  const primero = delLote[0];
+  return {
+    lote,
+    label: primero.label,
+    fecha: primero.fecha,
+    hora: primero.hora || "",
+    cuotas: delLote.length,
+    monto: primero.montoLote ?? delLote.reduce((s, p) => s + (p.monto || 0), 0),
+    vences: delLote.map((p) => p.vence).filter(Boolean),
+    origen: primero.origen || "panel",
+    // El gasto lo anotó MORA en la caja (con "Ya pagué"): se puede ofrecer
+    // borrarlo. Si lo escribiste tú (en el grupo o ya estaba), no.
+    gastoDeMora: Boolean(primero.registrado && primero.gastoId),
+    gastoId: primero.gastoId || null,
+  };
+}
+
+/** Lo que pasaría al deshacer ese pago, para preguntar antes. */
+function previaDeshacer(lote) {
+  const info = lotesDesde(lote);
+  if (!info) return null;
+  const r = datos().reminders.find((x) => x.id === info.id);
+  const [este, ...posteriores] = info.lotes.map(resumenLote);
+  return { id: info.id, label: r ? r.label : este.label, existe: Boolean(r), este, posteriores };
+}
+
+/** Deshace ese pago (y los posteriores del mismo pendiente). Devuelve qué se deshizo. */
+function deshacerPago(lote) {
+  const info = lotesDesde(lote);
+  if (!info) throw new Error("Ese pago ya no está en el historial.");
+  const r = datos().reminders.find((x) => x.id === info.id) || null;
+  const deshechos = info.lotes.map(resumenLote);
+  for (let i = info.lotes.length - 1; i >= 0; i--) deshacerUnLote(r, info.lotes[i]);
+  save();
+  return { id: info.id, label: r ? r.label : deshechos[0].label, deshechos };
 }
 
 const MAX_PAGOS_MARCADOS = 100;
@@ -576,10 +773,18 @@ function anotarLote(r, ciclos, total, info, antes) {
   // Si este pendiente está pagando un préstamo, su saldo baja solo. Se pide
   // adentro para no armar un require circular al arrancar.
   let prestamo = null;
+  let prestamoSaldado = null;
   if (total > 0) {
     try {
       const hecho = require("./prestamos").registrarPagoPorRecordatorio(r.id, total);
       if (hecho && hecho.prestamoId && hecho.pagoId) prestamo = { id: hecho.prestamoId, pagoId: hecho.pagoId };
+      // Con este pago el préstamo quedó en cero: el pendiente se termina
+      // (no avisa más ni suma en la meta). "Deshacer" lo vuelve a abrir.
+      if (hecho && hecho.saldado) {
+        prestamoSaldado = hecho.label || r.label;
+        if (r.tipo !== "unica") r.fechaFin = ciclos[ciclos.length - 1];
+        delete r.abono;
+      }
     } catch (err) {
       console.error("No se pudo descontar del préstamo:", err.message);
     }
@@ -600,6 +805,7 @@ function anotarLote(r, ciclos, total, info, antes) {
       gastoId: info.gastoId || null,
       origen: info.origen === "grupo" ? "grupo" : "panel",
       adelantado: vence > hoy,
+      ...(info.abono ? { abono: true } : {}),
       lote,
       cuotasLote: ciclos.length,
       montoLote: Math.round(total * 100) / 100,
@@ -609,7 +815,7 @@ function anotarLote(r, ciclos, total, info, antes) {
   if (datos().pagosMarcados.length > MAX_PAGOS_MARCADOS) {
     datos().pagosMarcados.splice(0, datos().pagosMarcados.length - MAX_PAGOS_MARCADOS);
   }
-  return { lote, total };
+  return { lote, total, prestamoSaldado };
 }
 
 // Paga de una vez las próximas "cuotas" cuotas (la Junta de 3 martes, o un
@@ -623,13 +829,15 @@ function adelantarPagos(id, cuotas, info = {}) {
   const ciclos = ciclosPorPagar(r, hoy, n);
   if (!ciclos.length) throw new Error("Este pago no tiene cuotas por pagar.");
 
-  const antes = { lastPaidCycle: r.lastPaidCycle || null, activo: r.activo !== false };
+  const antes = antesDe(r);
   if (r.tipo === "unica") r.activo = false;
   else r.lastPaidCycle = ciclos[ciclos.length - 1];
+  // Si había un abono en una de estas cuotas, queda saldado.
+  if (r.abono && r.abono.vence <= ciclos[ciclos.length - 1]) delete r.abono;
   const total = Number(info.monto) > 0 ? Number(info.monto) : (Number(r.monto) || 0) * ciclos.length;
-  anotarLote(r, ciclos, total, info, antes);
+  const { lote, prestamoSaldado } = anotarLote(r, ciclos, total, info, antes);
   save();
-  return { ciclos, total, siguiente: ciclosPorPagar(r, hoy, 1)[0] || null };
+  return { ciclos, total, siguiente: ciclosPorPagar(r, hoy, 1)[0] || null, lote, prestamoSaldado };
 }
 
 // Cuántas cuotas paga un monto: "menos 300 junta" con una Junta de S/ 100
@@ -670,20 +878,93 @@ function marcarPagado(id, info) {
   // ser un ciclo adelantado (que todavía no abrió su ventana); si no viene,
   // se usa el ciclo abierto de siempre.
   const due = (info && info.vence) || ultimaVentanaAbierta(r, hoy);
-  const antes = { lastPaidCycle: r.lastPaidCycle || null, activo: r.activo !== false };
+  const antes = antesDe(r);
   if (r.tipo === "unica") {
     r.activo = false; // pago único: no vuelve a aparecer
   } else if (due) {
     r.lastPaidCycle = due; // recurrente: se apaga hasta el próximo ciclo
   }
+  // Lo que se había abonado a esa cuota queda saldado con este pago.
+  if (r.abono && (!due || r.abono.vence <= due)) delete r.abono;
 
+  let hecho = { lote: null, prestamoSaldado: null };
   if (info) {
     // Un pago de una cuota es un lote de una: así "Deshacer" funciona igual
     // para los dos.
-    anotarLote(r, [due || hoy], Number(info.monto) || 0, info, antes);
+    hecho = anotarLote(r, [due || hoy], Number(info.monto) || 0, info, antes);
   }
 
   save();
+  return { vence: due || null, ...hecho };
+}
+
+// ---------- Pagos a medias (abonos) ----------
+// "menos 50 junta" con una Junta de S/ 100: antes se daba por pagada la
+// cuota entera. Ahora, si fue un abono, la cuota sigue pendiente por lo que
+// falta ("Abonaste S/ 50 · falta S/ 50") y cuando se completa queda pagada.
+// Cada abono es un lote del historial: se puede deshacer como cualquier pago.
+function r2(n) {
+  return Math.round(Number(n) * 100) / 100;
+}
+
+// Lo que falta pagar de la cuota que viene (o vencida): lo que queda si hubo
+// un abono, si no la cuota entera.
+function deudaDe(r) {
+  if (r.abono && Number(r.abono.pagado) > 0) return Math.max(r2(r.monto - r.abono.pagado), 0);
+  return Number(r.monto) || 0;
+}
+
+function registrarAbono(id, monto, info = {}) {
+  const r = datos().reminders.find((x) => x.id === id);
+  if (!r) throw new Error("Recordatorio inexistente: " + id);
+  const m = r2(monto);
+  if (!(m > 0)) throw new Error("¿De cuánto fue el abono?");
+  const hoy = fechaLabelPeru();
+  const vence =
+    info.vence || (r.abono && r.abono.vence) || cicloMarcable(r, hoy) || ultimaVentanaAbierta(r, hoy) || proximaFecha(r, hoy);
+  const antes = antesDe(r);
+  const previo = r.abono && r.abono.vence === vence ? Number(r.abono.pagado) || 0 : 0;
+  const pagado = r2(previo + m);
+  // Con un sol de margen: S/ 99.50 de S/ 100 ya es la cuota completa.
+  const completo = pagado >= (Number(r.monto) || 0) - 1;
+  if (completo) {
+    delete r.abono;
+    if (r.tipo === "unica") r.activo = false;
+    else if (vence && (!r.lastPaidCycle || r.lastPaidCycle < vence)) r.lastPaidCycle = vence;
+  } else {
+    r.abono = { vence, pagado };
+  }
+  const { lote, prestamoSaldado } = anotarLote(r, [vence || hoy], m, { ...info, abono: !completo }, antes);
+  save();
+  return { vence, pagado, falta: completo ? 0 : r2(r.monto - pagado), completo, lote, prestamoSaldado };
+}
+
+// ---------- Terminar un pendiente (ya se pagó todo) ----------
+// Pagaste el préstamo completo: el pendiente no te tiene que seguir avisando
+// ni sumar en tu meta. Se le pone fecha de fin (queda "Terminado"), no se
+// borra: el historial sigue ahí.
+function terminarPendiente(id) {
+  const r = datos().reminders.find((x) => x.id === id);
+  if (!r) throw new Error("Recordatorio inexistente: " + id);
+  const antes = r.fechaFin || null;
+  const hoy = fechaLabelPeru();
+  // Hasta la última cuota pagada (o hoy, si nunca se marcó ninguna).
+  r.fechaFin = r.tipo === "unica" ? r.fecha || hoy : r.lastPaidCycle && r.lastPaidCycle < hoy ? r.lastPaidCycle : hoy;
+  if (r.tipo === "unica") r.activo = false;
+  delete r.abono;
+  save();
+  return { label: r.label, fechaFinAntes: antes };
+}
+
+// Deshace terminarPendiente (por si se respondió que sí por error).
+function reabrirPendiente(id, fechaFinAntes) {
+  const r = datos().reminders.find((x) => x.id === id);
+  if (!r) return null;
+  if (fechaFinAntes) r.fechaFin = fechaFinAntes;
+  else delete r.fechaFin;
+  if (r.tipo === "unica") r.activo = true;
+  save();
+  return r;
 }
 
 // Historial para el panel: lo más reciente primero. Con "id" devuelve solo
@@ -703,8 +984,12 @@ function setActivo(id, activo) {
 function addReminder({ label, monto, tipo, dia, fecha, fechaFin }) {
   const tiposValidos = ["semanal", "mensual_dia", "mensual_finmes", "unica"];
   if (!label || !tiposValidos.includes(tipo)) throw new Error("Datos de recordatorio inválidos");
+  // Dos creados en el mismo milisegundo tenían el mismo id (y editar o
+  // pagar uno tocaba el otro). Se corre al siguiente libre.
+  let ms = Date.now();
+  while (datos().reminders.some((r) => r.id === "custom_" + ms)) ms++;
   const nuevo = {
-    id: "custom_" + Date.now(),
+    id: "custom_" + ms,
     label: String(label).trim(),
     monto: Number(monto) || 0,
     tipo,
@@ -830,7 +1115,9 @@ function getPagosEnRango(dias) {
     const clave = r.id + "|" + fecha;
     if (vistos.has(clave)) return;
     vistos.add(clave);
-    lista.push({ id: r.id, label: r.label, monto: r.monto, fecha });
+    // Si ya abonó parte de esa cuota, falta solo el resto.
+    const monto = r.abono && r.abono.vence === fecha ? deudaDe(r) : r.monto;
+    lista.push({ id: r.id, label: r.label, monto, fecha });
   }
 
   datos().reminders.forEach((r) => {
@@ -904,6 +1191,14 @@ module.exports = {
   getHistorialPagos,
   marcarPagado,
   desmarcarPagado,
+  previaDeshacer,
+  deshacerPago,
+  analizarGasto,
+  analizarPara,
+  registrarAbono,
+  deudaDe,
+  terminarPendiente,
+  reabrirPendiente,
   adelantarPagos,
   cuotasQueCubre,
   ciclosPorPagar,
