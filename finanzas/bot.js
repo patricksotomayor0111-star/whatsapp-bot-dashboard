@@ -1856,7 +1856,9 @@ async function logoutBot(userId) {
 // se volvía un bucle: cerrar → reconectar → cerrar → reconectar... Cada
 // intento empeoraba el bloqueo y lo alargaba. Ahora cada reintento
 // seguido espera más, y el contador se reinicia al volver a conectar.
-const ESPERA_RECONEXION_MS = [1000, 2000, 5000, 15000, 30000, 60000];
+// Si WhatsApp sigue rechazando (405 "Connection Failure": bloqueo temporal
+// del servidor), insistir cada minuto lo alarga: se espera hasta 5 minutos.
+const ESPERA_RECONEXION_MS = [1000, 2000, 5000, 15000, 30000, 60000, 120000, 300000];
 
 function programarReconexion(bot, motivo) {
   if (bot.reconexionProgramada) return; // ya hay una en camino: no encimar otra
