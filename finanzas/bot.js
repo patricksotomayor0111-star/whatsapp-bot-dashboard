@@ -1916,10 +1916,14 @@ async function startBot(userId) {
       // No se vacía: se queda con la última lista buena (guardada en disco).
       if (bot.gruposOrigen === "whatsapp") bot.gruposOrigen = "guardada";
       usarGruposGuardados(bot);
-      const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
+      const codigo = lastDisconnect?.error?.output?.statusCode;
+      const shouldReconnect = codigo !== DisconnectReason.loggedOut;
+      // El código y el motivo de WhatsApp: sin esto, "Conexión cerrada" no
+      // dice si fue la red, una sesión vieja, otro dispositivo o un bloqueo.
+      const detalle = String(lastDisconnect?.error?.message || "").slice(0, 100);
 
       if (shouldReconnect) {
-        programarReconexion(bot, "Conexión cerrada.");
+        programarReconexion(bot, `Conexión cerrada (${codigo || "sin código"}${detalle ? `: ${detalle}` : ""}).`);
       } else {
         console.log(`[${userId}] Sesión cerrada. Generando un nuevo QR para vincular...`);
         fs.rmSync(sessionPath, { recursive: true, force: true });
