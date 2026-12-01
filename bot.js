@@ -1,6 +1,24 @@
 // En Baileys v7 makeWASocket puede venir como export con nombre o como
 // default según el build (CJS/ESM), así que se toma el que exista.
 const baileysLib = require("@whiskeysockets/baileys");
+const baileysVersiones = require("@whiskeysockets/baileys");
+
+// La versión de WhatsApp Web que se anuncia al conectar. Si es vieja,
+// WhatsApp corta con 405 "Connection Failure" (1/12/2026: los tres bots).
+// Primero se le pregunta a WhatsApp Web la versión actual; la lista de
+// Baileys en GitHub queda de respaldo (y si falla, devuelve una vieja sin avisar).
+async function versionWhatsApp(log) {
+  try {
+    const web = await baileysVersiones.fetchLatestWaWebVersion({});
+    if (web && web.isLatest && Array.isArray(web.version)) {
+      log("Versión de WhatsApp Web: " + web.version.join("."));
+      return web.version;
+    }
+  } catch (_) {}
+  const { version } = await baileysVersiones.fetchLatestBaileysVersion();
+  log("Versión de WhatsApp Web (respaldo de Baileys): " + version.join("."));
+  return version;
+}
 const makeWASocket = baileysLib.makeWASocket || baileysLib.default;
 const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = baileysLib;
 const P = require("pino");
@@ -1486,7 +1504,7 @@ async function startBot() {
   // Mientras conecta, el panel ya muestra la última lista de grupos.
   usarGruposGuardados();
   const { state, saveCreds } = await useMultiFileAuthState(SESSION_PATH);
-  const { version } = await fetchLatestBaileysVersion();
+  const version = await versionWhatsApp((m) => console.log(m));
 
   const sock = makeWASocket({
     version,
