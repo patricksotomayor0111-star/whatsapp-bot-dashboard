@@ -1744,9 +1744,56 @@ setInterval(() => {
       checkCashboxSchedule(bot).catch((err) => console.error(`[${bot.userId}] checkCashboxSchedule:`, err.message));
       checkMorningSchedule(bot).catch((err) => console.error(`[${bot.userId}] checkMorningSchedule:`, err.message));
       checkNightSchedule(bot).catch((err) => console.error(`[${bot.userId}] checkNightSchedule:`, err.message));
+      checkCuentasMovil(bot).catch((err) => console.error(`[${bot.userId}] checkCuentasMovil:`, err.message));
     });
   });
 }, 30000);
+
+// ---------- Mis cuentas: alertas, cuadre y respaldo (ver cuentasMovil.js) ----------
+const MIME_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+async function checkCuentasMovil(bot) {
+  if (!bot.sock || !bot.connected || bot.revisandoCuentas) return;
+  const chatId = chatDeCaja(bot);
+  if (!chatId) return;
+  bot.revisandoCuentas = true;
+  try {
+    cuentasMovil.revisarSalud();
+    for (const alerta of cuentasMovil.alertasPorMandar()) {
+      await enviarMensaje(bot, chatId, { text: alerta.texto });
+      cuentasMovil.alertaMandada(alerta.id);
+    }
+    const cuadre = cuentasMovil.cuadrePorMandar();
+    if (cuadre) {
+      const enviado = await enviarMensaje(bot, chatId, { text: cuadre.texto });
+      cuentasMovil.cuadreMandado(enviado?.key?.id, cuadre.saldos);
+    }
+    const respaldo = cuentasMovil.respaldoPorMandar();
+    if (respaldo) {
+      const archivo = await cuentasMovil.armarExcel();
+      await enviarMensaje(bot, chatId, {
+        document: archivo,
+        mimetype: MIME_XLSX,
+        fileName: `MORA-cuentas-${respaldo.archivo}.xlsx`,
+        caption: "📎 Respaldo mensual de Mis cuentas: todos tus movimientos, saldos y cuadres. Guárdalo.",
+      });
+      cuentasMovil.respaldoMandado(respaldo.clave);
+    }
+  } finally {
+    bot.revisandoCuentas = false;
+  }
+}
+
+// El respaldo en Excel cuando lo pide desde el panel.
+async function mandarRespaldoAlGrupo(userId) {
+  const bot = botDe(userId);
+  if (!bot.sock || !bot.connected) throw new Error("WhatsApp no está conectado ahora.");
+  const chatId = chatDeCaja(bot);
+  if (!chatId) throw new Error("No sé a qué chat mandarlo: elige el chat en Ajustes.");
+  const archivo = await contexto.correrComo(userId, () => cuentasMovil.armarExcel());
+  const hoy = businessDay.businessDayLabel();
+  await enviarMensaje(bot, chatId, { document: archivo, mimetype: MIME_XLSX, fileName: `MORA-cuentas-${hoy}.xlsx`, caption: "📎 Respaldo de Mis cuentas." });
+}
 
 // ---------- Los pagos del día en el "buenos días" ----------
 // Lo atrasado, lo que vence hoy y lo de mañana, para verlo en WhatsApp sin
@@ -2053,6 +2100,22 @@ async function procesarMensajes(bot, messages) {
         continue;
       }
 
+      // Respuesta al cuadre de cuentas: "ok" o "interbank 150" citándolo.
+      let respuestaCuadre = null;
+      try {
+        respuestaCuadre = cuentasMovil.responderCuadre(rawText, contextoCitado(msg)?.stanzaId);
+      } catch (err) {
+        respuestaCuadre = { texto: "No pude ajustar: " + err.message };
+      }
+      if (respuestaCuadre) {
+        try {
+          await enviarMensaje(bot, chatId, { text: respuestaCuadre.texto }, { quoted: msg });
+        } catch (err) {
+          console.error("No se pudo responder el cuadre:", err.message);
+        }
+        continue;
+      }
+
       const respuestaConsulta = responderConsultaFinanciera(rawText);
       if (respuestaConsulta) {
         try {
@@ -2164,6 +2227,7 @@ module.exports = {
   logoutBot,
   getSock,
   avisarAlGrupo,
+  mandarRespaldoAlGrupo,
   chatsDisponibles,
   // Se exponen para poder probarlos sin levantar WhatsApp.
   parseCashboxLine,
