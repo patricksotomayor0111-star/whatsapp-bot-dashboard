@@ -5055,6 +5055,7 @@ async function renderBancos() {
   pintarMovsBancos();
   pintarAppBancos();
   pintarCorreoBancos();
+  pintarSeguridadBancos();
 }
 
 function pintarTotalesBancos() {
@@ -5565,6 +5566,82 @@ document.getElementById("bancosLlaveNueva").addEventListener("click", async () =
   await accionBancos("/api/cuentas/llave-nueva", "POST");
 });
 
+// ---------- Alertas, cuadre y respaldo ----------
+// Mientras cambia algo y no guarda, la pantalla (que se refresca cada 5 s)
+// no le pisa lo que marcó.
+const IDS_AJUSTES_BANCOS = ["bancosAlertas", "bancosAlertaCredito", "bancosAlertaMonto", "bancosAlertaDoble", "bancosAlertaMadrugada", "bancosAvisoDetenida", "bancosCuadreDias"];
+let ajustesBancosSinGuardar = false;
+IDS_AJUSTES_BANCOS.forEach((id) => {
+  const el = document.getElementById(id);
+  el.addEventListener("change", () => (ajustesBancosSinGuardar = true));
+  el.addEventListener("input", () => (ajustesBancosSinGuardar = true));
+});
+
+function pintarSeguridadBancos() {
+  const a = bancosDatos.ajustes || {};
+  const poner = (id, valor, prop) => {
+    const el = document.getElementById(id);
+    if (el && !ajustesBancosSinGuardar) el[prop] = valor;
+  };
+  poner("bancosAlertas", !!a.alertas, "checked");
+  poner("bancosAlertaCredito", !!a.alertaCredito, "checked");
+  poner("bancosAlertaMonto", a.alertaMonto ?? 100, "value");
+  poner("bancosAlertaDoble", !!a.alertaDoble, "checked");
+  poner("bancosAlertaMadrugada", !!a.alertaMadrugada, "checked");
+  poner("bancosAvisoDetenida", !!a.avisoDetenida, "checked");
+  poner("bancosCuadreDias", String(a.cuadreCadaDias ?? 3), "value");
+
+  const cont = document.getElementById("bancosCuadres");
+  cont.innerHTML = "";
+  const cuadres = bancosDatos.cuadres || [];
+  if (!cuadres.length) {
+    cont.appendChild(elB("p", "text-[11px] text-slate-400", "Todavía no hay cuadres."));
+    return;
+  }
+  cuadres.forEach((c) => {
+    const fila = elB("div", "bg-slate-50 rounded-lg px-2.5 py-1.5");
+    const cuando = new Date(c.ms).toLocaleString("es-PE", { timeZone: "America/Lima", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+    const estado = c.estado === "ok" ? "✅ Cuadró" : c.estado === "ajustado" ? "⚖️ Se ajustó" : "⏳ Sin respuesta";
+    fila.appendChild(elB("p", "text-xs font-semibold text-slate-700", `${cuando} · ${estado}`));
+    (c.ajustes || []).forEach((x) => {
+      const signo = x.diferencia >= 0 ? "+" : "−";
+      fila.appendChild(elB("p", "text-[11px] text-slate-500", `${x.nombre}: ${formatSoles(x.antes)} → ${formatSoles(x.real)} (${signo}${formatSoles(Math.abs(x.diferencia))})`));
+    });
+    cont.appendChild(fila);
+  });
+}
+
+document.getElementById("bancosAjustesGuardar").addEventListener("click", async () => {
+  const valor = (id) => document.getElementById(id);
+  const ok = await accionBancos("/api/cuentas/ajustes", "POST", {
+    alertas: valor("bancosAlertas").checked,
+    alertaCredito: valor("bancosAlertaCredito").checked,
+    alertaMonto: valor("bancosAlertaMonto").value || 0,
+    alertaDoble: valor("bancosAlertaDoble").checked,
+    alertaMadrugada: valor("bancosAlertaMadrugada").checked,
+    avisoDetenida: valor("bancosAvisoDetenida").checked,
+    cuadreCadaDias: valor("bancosCuadreDias").value,
+  });
+  if (ok) {
+    ajustesBancosSinGuardar = false;
+    pintarSeguridadBancos();
+    alert("Guardado ✅");
+  }
+});
+
+document.getElementById("bancosCuadreAhora").addEventListener("click", async () => {
+  if (await accionBancos("/api/cuentas/cuadre-ahora", "POST")) alert("Listo: en un momento te llega el cuadre por WhatsApp.");
+});
+
+document.getElementById("bancosRespaldoWhatsapp").addEventListener("click", async () => {
+  try {
+    await pedirBancos("/api/cuentas/respaldo-whatsapp", "POST", {});
+    alert("Listo: te mandé el Excel por WhatsApp ✅");
+  } catch (err) {
+    alert(err.message);
+  }
+});
+
 // ---------- Correos de los bancos (script de Gmail) ----------
 function haceCuanto(ms) {
   const min = Math.round((Date.now() - ms) / 60000);
@@ -5648,15 +5725,15 @@ document.getElementById("closeBancos").addEventListener("click", () => {
   bancosOverlay.classList.remove("flex");
 });
 
-// Mientras está abierta, lo que llega del celular aparece solo (sin pisar
-// lo que estás escribiendo).
+// Mientras está abierta, lo que llega del celular aparece solo, cada 5
+// segundos (sin pisar lo que estás escribiendo).
 setInterval(() => {
   if (bancosOverlay.classList.contains("hidden") || document.hidden) return;
   if (bancosOverlay.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
   if (bancosAbierto || !document.getElementById("bancosNuevaForm").classList.contains("hidden") || !document.getElementById("bancosAddMovForm").classList.contains("hidden")) return;
   if (bancosOverlay.querySelector("#bancosLista .bg-slate-50")) return; // editando una cuenta
   renderBancos();
-}, 20000);
+}, 5000);
 
 // ---------- Precios de productos ----------
 const priceImportInput = document.getElementById("priceImportInput");

@@ -79,6 +79,13 @@ const almacen = crearAlmacen("cuentas-movil-data.json", function (parsed) {
     // en la lista (para que pueda sumarlos).
     remitentesExtra: Array.isArray(p.remitentesExtra) ? p.remitentesExtra : [],
     remitentesVistos: p.remitentesVistos && typeof p.remitentesVistos === "object" ? p.remitentesVistos : {},
+    // Seguridad, cuadre y respaldo (ver más abajo).
+    ajustes: p.ajustes && typeof p.ajustes === "object" ? p.ajustes : {},
+    alertasPendientes: Array.isArray(p.alertasPendientes) ? p.alertasPendientes : [],
+    cuadres: Array.isArray(p.cuadres) ? p.cuadres : [],
+    cuadreForzado: Boolean(p.cuadreForzado),
+    avisosSalud: p.avisosSalud && typeof p.avisosSalud === "object" ? p.avisosSalud : {},
+    ultimoRespaldoMes: typeof p.ultimoRespaldoMes === "string" ? p.ultimoRespaldoMes : null,
   };
 });
 const datos = almacen.datos;
@@ -654,6 +661,7 @@ function procesarAviso(aviso) {
   // Consumo con tarjeta (no Yape/Plin a una persona): también es gasto.
   if (leido.tipo === "salida" && leido.esConsumo && cuenta.tipo !== "billetera") {
     anotarGasto(mov, cuenta, `💳 ${descripcion}`);
+    revisarConsumo(mov, cuenta);
   }
   save();
   return { resultado: "anotado", movimientoId: mov.id, cuenta: cuenta.nombre };
@@ -817,6 +825,366 @@ function resolverPorRevisar(id, { accion, cuentaId, tipo, esGasto, recordar } = 
   return true;
 }
 
+
+// ---------- Seguridad, cuadre y respaldo ----------
+// El bot (bot.js, cada 30 s) pregunta acá qué tiene que mandar al grupo:
+//   - alertas de consumos con tarjeta (crédito, montos grandes, doble cobro,
+//     madrugada), para llamar al banco si no fue él;
+//   - aviso si la app del celular o el Gmail dejan de mandar;
+//   - el cuadre cada N días: los saldos, y él responde "ok" o el saldo real
+//     ("interbank 150"), que queda como ajuste en el historial;
+//   - el respaldo en Excel, el 1 de cada mes.
+const AJUSTES_BASE = {
+  alertas: true,
+  alertaCredito: true,
+  alertaMonto: 100,
+  alertaDoble: true,
+  alertaMadrugada: true,
+  avisoDetenida: true,
+  cuadreCadaDias: 3,
+};
+const HORA_CUADRE = 20; // 8 pm
+const HORAS_SIN_APP = 24;
+const HORAS_SIN_CORREO = 48;
+const VENTANA_DOBLE_COBRO_MS = 10 * 60 * 1000;
+const MAX_CUADRES = 60;
+
+function fmtSoles(n) {
+  return "S/ " + Number(n).toLocaleString("es-PE", { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+}
+function ddmmDe(ms) {
+  const d = aPeru(new Date(ms));
+  return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+function horaPeruDe(ms) {
+  return aPeru(new Date(ms)).getHours();
+}
+
+function getAjustes() {
+  return { ...AJUSTES_BASE, ...(datos().ajustes || {}) };
+}
+
+function setAjustes(cambios = {}) {
+  const a = getAjustes();
+  for (const k of ["alertas", "alertaCredito", "alertaDoble", "alertaMadrugada", "avisoDetenida"]) {
+    if (cambios[k] !== undefined) a[k] = Boolean(cambios[k]);
+  }
+  if (cambios.alertaMonto !== undefined) {
+    const n = Number(String(cambios.alertaMonto).replace(",", "."));
+    if (!Number.isFinite(n) || n < 0) throw new Error("Pon el monto de la alerta, por ejemplo 100.");
+    a.alertaMonto = r2(n);
+  }
+  if (cambios.cuadreCadaDias !== undefined) {
+    const n = Math.round(Number(cambios.cuadreCadaDias));
+    if (!(n >= 0 && n <= 30)) throw new Error("El cuadre va cada 1 a 30 días (0 = nunca).");
+    a.cuadreCadaDias = n;
+  }
+  datos().ajustes = a;
+  save();
+  return a;
+}
+
+function encolarAlerta(texto) {
+  const lista = datos().alertasPendientes;
+  lista.push({ id: nuevoId("al"), ms: Date.now(), texto });
+  if (lista.length > 30) lista.splice(0, lista.length - 30);
+}
+
+/** Lo que el bot tiene que mandar al grupo (lo de más de un día ya no). */
+function alertasPorMandar() {
+  const ahora = Date.now();
+  const vivas = datos().alertasPendientes.filter((a) => ahora - a.ms < 24 * 3600 * 1000);
+  if (vivas.length !== datos().alertasPendientes.length) {
+    datos().alertasPendientes = vivas;
+    save();
+  }
+  return vivas.slice();
+}
+
+function alertaMandada(id) {
+  datos().alertasPendientes = datos().alertasPendientes.filter((a) => a.id !== id);
+  save();
+}
+
+// Un consumo con tarjeta recién anotado: ¿hay que avisar?
+function revisarConsumo(mov, cuenta) {
+  const a = getAjustes();
+  if (!a.alertas) return;
+  // Avisos viejos (la app o el Gmail se pusieron al día): no se alerta.
+  if (Date.now() - mov.ms > 6 * 3600 * 1000) return;
+  const motivos = [];
+  if (a.alertaCredito && cuenta.tipo === "credito") motivos.push(`💳 Es con tu tarjeta de crédito: ahora debes ${fmtSoles(saldoDe(cuenta))}.`);
+  if (a.alertaMonto > 0 && mov.monto >= a.alertaMonto) motivos.push(`💰 Es de ${fmtSoles(a.alertaMonto)} o más.`);
+  if (a.alertaDoble) {
+    const otro = datos().movimientos.find(
+      (m) => m.id !== mov.id && m.cuentaId === cuenta.id && m.tipo === "salida" && Math.abs(m.monto - mov.monto) < 0.005 && Math.abs(m.ms - mov.ms) < VENTANA_DOBLE_COBRO_MS
+    );
+    if (otro) motivos.push(`⚠️ A las ${otro.hora} hubo otro cobro igual: ¿te cobraron dos veces?`);
+  }
+  if (a.alertaMadrugada && horaPeruDe(mov.ms) < 5) motivos.push("🌙 Fue de madrugada.");
+  if (!motivos.length) return;
+  const donde = mov.descripcion ? ` en ${mov.descripcion}` : "";
+  encolarAlerta(
+    [`🔔 Consumo con tu ${cuenta.nombre}: ${fmtSoles(mov.monto)}${donde} (${ddmmDe(mov.ms)} ${mov.hora}).`, ...motivos, "Si no fuiste tú, llama a tu banco ya."].join("\n")
+  );
+}
+
+function textoHoras(h) {
+  return h < 48 ? `${h} horas` : `${Math.floor(h / 24)} días`;
+}
+
+// ¿La app del celular o el Gmail dejaron de mandar? Un aviso por día, de 8 am a 10 pm.
+function revisarSalud(ahora = Date.now()) {
+  if (!getAjustes().avisoDetenida || !datos().cuentas.length) return;
+  const hora = horaPeruDe(ahora);
+  if (hora < 8 || hora >= 22) return;
+  const salud = datos().avisosSalud;
+  const revisar = (clave, ultimo, horas, texto) => {
+    if (!ultimo || !ultimo.ms) return; // nunca se conectó: no hay a quién extrañar
+    const sin = ahora - ultimo.ms;
+    if (sin < horas * 3600 * 1000) {
+      if (salud[clave]) {
+        delete salud[clave];
+        save();
+      }
+      return;
+    }
+    if (salud[clave] && ahora - salud[clave] < 24 * 3600 * 1000) return;
+    salud[clave] = ahora;
+    encolarAlerta(texto(Math.floor(sin / 3600000)));
+    save();
+  };
+  revisar(
+    "app",
+    datos().ultimoAviso,
+    HORAS_SIN_APP,
+    (h) =>
+      `⚠️ La app MORA Avisos no me manda nada desde hace ${textoHoras(h)}.\nSi tuviste Yapes o pagos en ese tiempo, ábrela: Xiaomi pudo haberla cerrado. Si dice "Todavía no puede leer", dale el permiso otra vez.`
+  );
+  revisar(
+    "correo",
+    datos().ultimoCorreo,
+    HORAS_SIN_CORREO,
+    (h) =>
+      `⚠️ No me llegan correos de tus bancos desde hace ${textoHoras(h)}.\nSi hiciste yapeos o compras en ese tiempo, revisa en Google Apps Script que "MORA CORREOS" siga instalado.`
+  );
+}
+
+// ---------- El cuadre ----------
+function textoCuadre(saldos) {
+  const lineas = saldos.map((x) => (x.tipo === "credito" ? `• ${x.nombre}: debes ${fmtSoles(x.saldo)}` : `• ${x.nombre}: ${fmtSoles(x.saldo)}`));
+  const n = datos().porRevisar.length;
+  return [
+    "🏦 Cuadre de tus cuentas",
+    ...lineas,
+    ...(n ? [`🔎 Tienes ${n} aviso${n === 1 ? "" : "s"} por revisar en Mis cuentas.`] : []),
+    "",
+    "¿Cuadra con tus apps? Responde citando este mensaje:",
+    "• ok → si todo cuadra",
+    "• interbank 150 → si una cuenta tiene otro saldo (puedes poner varias: bcp 1280, sip debito 6)",
+  ].join("\n");
+}
+
+/** null, o { texto, saldos } si toca mandar el cuadre ahora. */
+function cuadrePorMandar(ahora = Date.now()) {
+  const cuentas = datos().cuentas;
+  if (!cuentas.length) return null;
+  if (!datos().cuadreForzado) {
+    const dias = getAjustes().cuadreCadaDias;
+    if (!dias) return null;
+    const hora = horaPeruDe(ahora);
+    if (hora < HORA_CUADRE || hora >= 23) return null;
+    const ultimo = datos().cuadres[datos().cuadres.length - 1];
+    if (ultimo && ahora - ultimo.ms < dias * 24 * 3600 * 1000 - 3 * 3600 * 1000) return null;
+  }
+  const saldos = cuentas.map((c) => ({ cuentaId: c.id, nombre: c.nombre, tipo: c.tipo, saldo: saldoDe(c) }));
+  return { texto: textoCuadre(saldos), saldos };
+}
+
+function cuadreMandado(mensajeId, saldos) {
+  datos().cuadres.push({ id: nuevoId("cdr"), ms: Date.now(), mensajeId: mensajeId || null, saldos, estado: "pendiente", ajustes: [] });
+  if (datos().cuadres.length > MAX_CUADRES) datos().cuadres.splice(0, datos().cuadres.length - MAX_CUADRES);
+  datos().cuadreForzado = false;
+  save();
+}
+
+function pedirCuadre() {
+  if (!datos().cuentas.length) throw new Error("Primero agrega tus cuentas.");
+  datos().cuadreForzado = true;
+  save();
+}
+
+function aNumero(crudo) {
+  let t = String(crudo || "").replace(/[.,]$/, "");
+  if (/,\d{1,2}$/.test(t) && !/\.\d{1,2}$/.test(t)) t = t.replace(/\./g, "").replace(",", ".");
+  else t = t.replace(/,/g, "");
+  const n = Number(t);
+  return Number.isFinite(n) ? r2(n) : null;
+}
+
+function limpiarNombre(t) {
+  return normalizar(t).replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+}
+
+// "interbank", "sip debito", "yape" (palabra de BCP / YAPE)…
+function cuentaParaCuadre(nombre) {
+  const n = limpiarNombre(nombre);
+  if (!n) return null;
+  const cuentas = datos().cuentas;
+  let candidatas = cuentas.filter((c) => limpiarNombre(c.nombre) === n);
+  if (!candidatas.length) {
+    candidatas = cuentas.filter((c) => {
+      const nom = limpiarNombre(c.nombre);
+      return nom.split(" ").includes(n) || nom.includes(n) || n.includes(nom) || (c.palabras || []).includes(n);
+    });
+  }
+  if (candidatas.length > 1) {
+    const filtradas = candidatas.filter((c) => (/credito/.test(n) ? c.tipo === "credito" : /debito/.test(n) ? c.tipo !== "credito" : true));
+    if (filtradas.length) candidatas = filtradas;
+  }
+  return candidatas.length === 1 ? candidatas[0] : null;
+}
+
+const OK_CUADRE = /^(ok|okey|okay|oki|cuadra|todo cuadra|todo ok|todo bien|si cuadra|si|correcto|esta bien|bien)[.! ]*$/;
+
+/**
+ * Respuesta al cuadre. Citando el mensaje del cuadre: "ok" o "interbank 150,
+ * bcp 1280". Sin citar solo vale "ok", y solo si hay un cuadre esperando
+ * respuesta de las últimas 12 horas. Devuelve null si el mensaje no es para
+ * el cuadre (sigue su camino: caja, preguntas…), o { texto } para responder.
+ */
+function responderCuadre(texto, citadoId) {
+  const cuadres = datos().cuadres;
+  const n = normalizar(texto).trim();
+  let c = citadoId ? cuadres.find((x) => x.mensajeId && x.mensajeId === citadoId) : null;
+  if (!c) {
+    const ultimo = cuadres[cuadres.length - 1];
+    if (!ultimo || ultimo.estado !== "pendiente" || Date.now() - ultimo.ms > 12 * 3600 * 1000) return null;
+    if (!OK_CUADRE.test(n)) return null;
+    c = ultimo;
+  }
+  if (OK_CUADRE.test(n)) {
+    if (c.estado === "pendiente") c.estado = "ok";
+    c.respuestaMs = Date.now();
+    save();
+    return { texto: c.estado === "ok" ? `✅ Anotado: el cuadre del ${ddmmDe(c.ms)} cuadró.` : "✅ Listo." };
+  }
+  const hechos = [];
+  const noEntendi = [];
+  for (const parte of n.split(/[,;\n]|\sy\s/).map((x) => x.trim()).filter(Boolean)) {
+    const m = parte.match(/^(.+?)\s*(?:s\/\.?|:|=)?\s*(-?\d[\d.,]*)$/);
+    const cuenta = m ? cuentaParaCuadre(m[1]) : null;
+    const real = m ? aNumero(m[2]) : null;
+    if (!cuenta || real === null) {
+      noEntendi.push(parte);
+      continue;
+    }
+    const antes = saldoDe(cuenta);
+    ajustarSaldo(cuenta.id, real);
+    const diferencia = r2(real - antes);
+    c.ajustes.push({ cuentaId: cuenta.id, nombre: cuenta.nombre, antes, real, diferencia, ms: Date.now() });
+    const signo = diferencia >= 0 ? "+" : "−";
+    hechos.push(`• ${cuenta.nombre}: ${fmtSoles(antes)} → ${fmtSoles(real)} (${signo}${fmtSoles(Math.abs(diferencia))})`);
+  }
+  const ayuda = noEntendi.length ? `No reconocí: ${noEntendi.join(", ")}. Usa el nombre de la cuenta (por ejemplo: sip debito 6).` : null;
+  if (!hechos.length) {
+    return { texto: ["No entendí. Responde citando el cuadre:", "• ok → si todo cuadra", "• interbank 150 → el saldo real de una cuenta", ...(ayuda ? [ayuda] : [])].join("\n") };
+  }
+  c.estado = "ajustado";
+  c.respuestaMs = Date.now();
+  save();
+  return { texto: ["⚖️ Ajusté:", ...hechos, ...(ayuda ? [ayuda] : []), "Si la diferencia es grande, revisa en Mis cuentas → Movimientos qué aviso faltó."].join("\n") };
+}
+
+// ---------- Respaldo en Excel ----------
+function nombreCuenta(id) {
+  const c = getCuenta(id);
+  return c ? c.nombre : "(cuenta borrada)";
+}
+
+async function armarExcel() {
+  const ExcelJS = require("exceljs");
+  const libro = new ExcelJS.Workbook();
+  libro.creator = "MORA";
+  const negrita = (hoja) => {
+    hoja.getRow(1).font = { bold: true };
+    hoja.views = [{ state: "frozen", ySplit: 1 }];
+  };
+
+  const movs = libro.addWorksheet("Movimientos");
+  movs.columns = [
+    { header: "Fecha", key: "fecha", width: 12 },
+    { header: "Hora", key: "hora", width: 9 },
+    { header: "Cuenta", key: "cuenta", width: 18 },
+    { header: "Tipo", key: "tipo", width: 10 },
+    { header: "Monto (S/)", key: "monto", width: 13, style: { numFmt: "#,##0.00" } },
+    { header: "Descripción", key: "descripcion", width: 40 },
+    { header: "De dónde vino", key: "origen", width: 18 },
+  ];
+  for (const m of [...datos().movimientos].sort((a, b) => a.ms - b.ms)) {
+    movs.addRow({
+      fecha: m.fecha,
+      hora: m.hora,
+      cuenta: nombreCuenta(m.cuentaId),
+      tipo: m.tipo === "entrada" ? "Entró" : m.tipo === "salida" ? "Salió" : "Ajuste",
+      monto: m.tipo === "salida" ? -m.monto : m.monto,
+      descripcion: (m.descripcion || "") + (m.transferencia ? " (entre mis cuentas)" : "") + (m.gastoId ? " (gasto en caja)" : ""),
+      origen: m.origen === "aviso" ? (m.app === "Correo" ? "Correo" : `Celular: ${m.app || "?"}`) : m.origen === "ajuste" ? "Ajuste" : "A mano",
+    });
+  }
+  negrita(movs);
+
+  const saldos = libro.addWorksheet("Saldos");
+  saldos.columns = [
+    { header: "Cuenta", key: "cuenta", width: 20 },
+    { header: "Tipo", key: "tipo", width: 26 },
+    { header: "Saldo / deuda (S/)", key: "saldo", width: 18, style: { numFmt: "#,##0.00" } },
+  ];
+  for (const c of datos().cuentas) {
+    saldos.addRow({ cuenta: c.nombre, tipo: c.tipo === "credito" ? "Tarjeta de crédito (debes)" : c.tipo === "billetera" ? "Billetera" : "Débito", saldo: saldoDe(c) });
+  }
+  saldos.addRow({});
+  saldos.addRow({ cuenta: "Al", tipo: new Date().toLocaleString("es-PE", { timeZone: "America/Lima" }) });
+  negrita(saldos);
+
+  const cuadres = libro.addWorksheet("Cuadres");
+  cuadres.columns = [
+    { header: "Fecha", key: "fecha", width: 12 },
+    { header: "Resultado", key: "estado", width: 16 },
+    { header: "Ajustes", key: "ajustes", width: 70 },
+  ];
+  for (const c of datos().cuadres) {
+    cuadres.addRow({
+      fecha: ddmmDe(c.ms) + "/" + aPeru(new Date(c.ms)).getFullYear(),
+      estado: c.estado === "ok" ? "Cuadró" : c.estado === "ajustado" ? "Ajustado" : "Sin respuesta",
+      ajustes: c.ajustes.map((x) => `${x.nombre}: ${fmtSoles(x.antes)} → ${fmtSoles(x.real)}`).join(" · "),
+    });
+  }
+  negrita(cuadres);
+  return Buffer.from(await libro.xlsx.writeBuffer());
+}
+
+// El 1 de cada mes (desde las 9 am) se manda el respaldo. La primera vez
+// solo se anota el mes, para no mandarlo apenas se prende esto.
+function respaldoPorMandar(ahora = Date.now()) {
+  if (!datos().cuentas.length) return null;
+  const d = aPeru(new Date(ahora));
+  const clave = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  if (!datos().ultimoRespaldoMes) {
+    datos().ultimoRespaldoMes = clave;
+    save();
+    return null;
+  }
+  if (datos().ultimoRespaldoMes === clave || d.getHours() < 9) return null;
+  const anterior = new Date(d.getFullYear(), d.getMonth() - 1, 1);
+  return { clave, archivo: `${anterior.getFullYear()}-${String(anterior.getMonth() + 1).padStart(2, "0")}` };
+}
+
+function respaldoMandado(clave) {
+  datos().ultimoRespaldoMes = clave;
+  save();
+}
+
 // ---------- Para la pantalla y el cierre ----------
 // Un gasto que se borró de la caja (desde Movimientos o con "borra" en
 // WhatsApp): el movimiento de la cuenta queda (la plata sí salió), pero ya
@@ -855,6 +1223,8 @@ function estado() {
     nombrePropio: datos().nombrePropio,
     ultimoAviso: datos().ultimoAviso,
     ultimoCorreo: datos().ultimoCorreo,
+    ajustes: getAjustes(),
+    cuadres: datos().cuadres.slice(-20).reverse(),
     remitentes: {
       banco: REMITENTES_BANCO.map(([dominio, nombre]) => ({ dominio, nombre })),
       extra: datos().remitentesExtra,
@@ -924,6 +1294,18 @@ module.exports = {
   setNombrePropio,
   setRemitentesExtra,
   recortarCorreo,
+  getAjustes,
+  setAjustes,
+  alertasPorMandar,
+  alertaMandada,
+  revisarSalud,
+  cuadrePorMandar,
+  cuadreMandado,
+  pedirCuadre,
+  responderCuadre,
+  armarExcel,
+  respaldoPorMandar,
+  respaldoMandado,
   textoSaldos,
   getToken,
   cambiarToken,

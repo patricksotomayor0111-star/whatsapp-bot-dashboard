@@ -2,7 +2,7 @@ const express = require("express");
 const path = require("path");
 const fsSync = require("fs");
 const { userDataPath } = require("./dataDir");
-const { startBot, startBotsGuardados, estadoDe, logoutBot, getSock, avisarAlGrupo, chatsDisponibles } = require("./bot");
+const { startBot, startBotsGuardados, estadoDe, logoutBot, getSock, avisarAlGrupo, mandarRespaldoAlGrupo, chatsDisponibles } = require("./bot");
 const cashbox = require("./cashbox");
 const pushSubscriptions = require("./pushSubscriptions");
 const budgetCategories = require("./budgetCategories");
@@ -396,6 +396,30 @@ const responderCuentas = (fn) => (req, res) => {
 app.post("/api/cuentas", responderCuentas((req) => cuentasMovil.addCuenta(req.body || {})));
 app.post("/api/cuentas/nombre", responderCuentas((req) => ({ nombre: cuentasMovil.setNombrePropio(req.body?.nombre) })));
 app.post("/api/cuentas/llave-nueva", responderCuentas(() => ({ token: cuentasMovil.cambiarToken() })));
+app.post("/api/cuentas/ajustes", responderCuentas((req) => cuentasMovil.setAjustes(req.body || {})));
+app.post("/api/cuentas/cuadre-ahora", responderCuentas(() => {
+  cuentasMovil.pedirCuadre();
+  return { pedido: true };
+}));
+// Respaldo de Mis cuentas en Excel: descargarlo, o que llegue por WhatsApp.
+app.get("/api/cuentas/respaldo.xlsx", async (req, res) => {
+  try {
+    const archivo = await cuentasMovil.armarExcel();
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", `attachment; filename="MORA-cuentas-${new Date().toLocaleDateString("en-CA", { timeZone: "America/Lima" })}.xlsx"`);
+    res.send(archivo);
+  } catch (err) {
+    res.status(500).send("No se pudo armar el Excel.");
+  }
+});
+app.post("/api/cuentas/respaldo-whatsapp", async (req, res) => {
+  try {
+    await mandarRespaldoAlGrupo(req.userId);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
 app.post("/api/cuentas/remitentes", responderCuentas((req) => ({ extra: cuentasMovil.setRemitentesExtra(req.body?.extra) })));
 // El código para pegar en Google Apps Script (paso 2: correos de los bancos),
 // con la dirección de MORA (la que ve el panel) y la llave de esta cuenta.
