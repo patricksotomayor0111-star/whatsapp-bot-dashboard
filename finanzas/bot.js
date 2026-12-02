@@ -1943,6 +1943,60 @@ function programarReconexion(bot, motivo) {
   }, espera);
 }
 
+// ---------- Lo pendiente que WhatsApp entrega al conectar ----------
+// Al conectar, WhatsApp manda lo que quedó pendiente en tandas de 100 y no
+// manda NADA más (ni los mensajes nuevos) hasta que cada cosa de la tanda
+// esté confirmada. Desde fines de noviembre de 2026 los estados (historias)
+// llegan como <status>, que esta versión de Baileys no conoce y nunca
+// confirma: la fila quedaba trabada para siempre, cada ~50 min WhatsApp
+// cortaba con "Stream Errored (ack)", y los mensajes del grupo de la caja
+// no llegaban. Acá se confirman esos estados (no se usan para nada) y, si la
+// fila se queda quieta sin haber terminado, se pide la tanda siguiente.
+const PAUSA_TANDA_MS = 4000;
+function atenderPendientesDeWhatsApp(bot, sock) {
+  const ws = sock.ws;
+  if (!ws?.on || typeof sock.sendNode !== "function") return;
+  let terminado = false;
+  let ultimo = 0;
+  let recibidos = 0;
+  let tandasPedidas = 0;
+  const marcar = (node) => {
+    if (node?.attrs?.offline === undefined) return;
+    ultimo = Date.now();
+    recibidos += 1;
+  };
+  for (const tipo of ["CB:message", "CB:receipt", "CB:notification", "CB:call", "CB:status"]) ws.on(tipo, marcar);
+
+  ws.on("CB:status", (node) => {
+    const a = node?.attrs || {};
+    if (!a.id || !a.from) return;
+    const attrs = { id: a.id, to: a.from, class: "status" };
+    if (a.participant) attrs.participant = a.participant;
+    if (a.type) attrs.type = a.type;
+    sock.sendNode({ tag: "ack", attrs }).catch(() => {});
+  });
+
+  ws.on("CB:ib,,offline", () => {
+    if (terminado) return;
+    terminado = true;
+    console.log(`[${bot.userId}] WhatsApp terminó de entregar lo pendiente (${recibidos} cosas, ${tandasPedidas} tandas extra).`);
+  });
+
+  const reloj = setInterval(() => {
+    if (terminado || sock !== bot.sock) return clearInterval(reloj);
+    if (!ultimo || Date.now() - ultimo < PAUSA_TANDA_MS) return;
+    ultimo = 0; // se vuelve a pedir solo cuando llegue algo de la tanda nueva
+    tandasPedidas += 1;
+    if (tandasPedidas === 1 || tandasPedidas % 10 === 0) {
+      console.log(`[${bot.userId}] Pidiendo a WhatsApp más pendientes (tanda ${tandasPedidas + 1}, van ${recibidos}).`);
+    }
+    sock
+      .sendNode({ tag: "ib", attrs: {}, content: [{ tag: "offline_batch", attrs: { count: "100" } }] })
+      .catch(() => {});
+  }, 1000);
+  reloj.unref?.();
+}
+
 async function startBot(userId) {
   const bot = botDe(userId);
   usarGruposGuardados(bot); // mientras conecta, ya reconoce sus grupos
@@ -1959,6 +2013,7 @@ async function startBot(userId) {
   });
 
   bot.sock = sock;
+  atenderPendientesDeWhatsApp(bot, sock);
 
   sock.ev.on("creds.update", saveCreds);
 
@@ -2283,4 +2338,5 @@ module.exports = {
   handleCashboxEntries,
   textoPagosDelDia,
   hayQueAvisarSinGanancias,
+  atenderPendientesDeWhatsApp,
 };
