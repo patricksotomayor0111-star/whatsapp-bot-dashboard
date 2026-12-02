@@ -2018,8 +2018,16 @@ async function startBot(userId) {
   // Solo escucha el grupo GANANCIAS: registro de caja chica y consultas
   // financieras. Todo lo demás (otros grupos, cotizaciones, keywords) no
   // existe en este bot — vive en el proyecto de delivery, aparte.
-  sock.ev.on("messages.upsert", ({ messages }) =>
+  sock.ev.on("messages.upsert", ({ messages, type }) =>
     contexto.correrComo(userId, () => {
+      // Diagnóstico (1/12): qué entrega WhatsApp, hasta 40 por arranque.
+      bot.logEntrada = (bot.logEntrada || 0) + 1;
+      if (bot.logEntrada <= 40) {
+        const m0 = messages[0] || {};
+        console.log(
+          `[${userId}] Entrada de WhatsApp: ${messages.length} (${type}) chat ${m0.key?.remoteJid} propio=${Boolean(m0.key?.fromMe)} contenido=${Boolean(m0.message)} "${m0.message ? extractText(m0).slice(0, 25) : ""}"`
+        );
+      }
       // Para la bitacora: esto entro por un mensaje de WhatsApp.
       contexto.marcarOrigen("whatsapp");
       return procesarMensajes(bot, messages);
