@@ -336,7 +336,7 @@ function agregarMovimiento(m) {
     fecha: m.fecha || fecha,
     hora: m.hora || hora,
     origen: m.origen || "manual",
-    ...(m.app ? { app: m.app } : {}),
+    ...(m.app ? { app: m.app, fuentes: [m.app] } : {}),
     ...(m.texto ? { texto: String(m.texto).slice(0, 300) } : {}),
     ...(m.transferencia ? { transferencia: m.transferencia } : {}),
   };
@@ -506,8 +506,11 @@ function esNombrePropio(nombre) {
   return otro.split(" ").filter((p) => palabrasPropias.has(p)).length >= 2;
 }
 
+// El mismo aviso reenviado (reintento de la app o del Gmail): mismo texto y
+// mismo momento exacto. Dos compras iguales seguidas tienen otro momento y
+// no se pierden (antes se juntaban si caían en los mismos 2 minutos).
 function huellaDe(aviso) {
-  return normalizar(`${aviso.app}|${aviso.titulo}|${aviso.texto}`) + "|" + Math.round((aviso.ms || 0) / 120000);
+  return normalizar(`${aviso.app}|${aviso.titulo}|${aviso.texto}`) + "|" + (aviso.ms || 0);
 }
 
 function agregarPorRevisar(item) {
@@ -576,17 +579,73 @@ function esCorreo(app) {
   return normalizar(app) === "correo";
 }
 
-// El mismo movimiento ya avisado por otra app (la del banco, la Billetera
-// de Google, el correo).
+// Quiénes avisaron un movimiento (la app de Sip, el correo, la Billetera…).
+function fuentesDe(m) {
+  return Array.isArray(m.fuentes) ? m.fuentes : m.app ? [m.app] : [];
+}
+
+// El mismo movimiento ya avisado por OTRA fuente (la app del banco, la
+// Billetera de Google, el correo): cada fuente avisa una vez por compra, así
+// que si esta fuente ya lo avisó, es otra compra (o un aviso repetido). Se
+// une y queda anotada la fuente.
+const VENTANA_REPETIDO_MS = 3 * 3600 * 1000;
 function buscarDuplicado(cuentaId, tipo, monto, ms, app) {
+  const candidatos = datos().movimientos.filter((m) => {
+    if (m.cuentaId !== cuentaId || m.tipo !== tipo || Math.abs(m.monto - monto) >= 0.005) return false;
+    if (m.origen !== "aviso" || fuentesDe(m).includes(app)) return false;
+    const ventana = esCorreo(app) || fuentesDe(m).some(esCorreo) ? VENTANA_DUPLICADO_CORREO_MS : VENTANA_DUPLICADO_MS;
+    return Math.abs(m.ms - ms) < ventana;
+  });
+  if (!candidatos.length) return null;
+  candidatos.sort((x, y) => Math.abs(x.ms - ms) - Math.abs(y.ms - ms));
+  const m = candidatos[0];
+  m.fuentes = [...fuentesDe(m), app];
+  return m;
+}
+
+// La misma fuente avisa otra vez lo mismo (mismo local, mismo monto, en
+// menos de 3 horas): ¿otra compra igual, o la Billetera de Google repitió el
+// aviso? No se cuenta de frente: queda por revisar.
+function buscarRepetido(cuentaId, tipo, monto, ms, app, descripcion) {
+  const d = limpiarNombre(descripcion);
   return (
-    datos().movimientos.find((m) => {
-      if (m.cuentaId !== cuentaId || m.tipo !== tipo || Math.abs(m.monto - monto) >= 0.005) return false;
-      if (m.origen !== "aviso" || m.app === app) return false;
-      const ventana = esCorreo(app) || esCorreo(m.app) ? VENTANA_DUPLICADO_CORREO_MS : VENTANA_DUPLICADO_MS;
-      return Math.abs(m.ms - ms) < ventana;
-    }) || null
+    datos().movimientos.find(
+      (m) =>
+        m.cuentaId === cuentaId &&
+        m.tipo === tipo &&
+        Math.abs(m.monto - monto) < 0.005 &&
+        fuentesDe(m).includes(app) &&
+        Math.abs(m.ms - ms) < VENTANA_REPETIDO_MS &&
+        limpiarNombre(m.descripcion) === d
+    ) || null
   );
+}
+
+// Un aviso por revisar "¿otra compra o repetido?" que OTRA fuente confirma
+// (llegan dos correos de Sip por las dos compras en HM): eran dos compras.
+function repetidoQueConfirma(cuentaId, tipo, monto, ms, app) {
+  return (
+    datos().porRevisar.find(
+      (r) =>
+        r.motivo === "repetido" &&
+        r.cuentaId === cuentaId &&
+        r.tipo === tipo &&
+        Math.abs(r.monto - monto) < 0.005 &&
+        r.app !== app &&
+        Math.abs(r.ms - ms) < VENTANA_DUPLICADO_CORREO_MS
+    ) || null
+  );
+}
+
+function crearDesdeRepetido(item, otraFuente) {
+  const cuenta = getCuenta(item.cuentaId);
+  if (!cuenta) throw new Error("Esa cuenta ya no está.");
+  const mov = agregarMovimiento({ cuentaId: cuenta.id, tipo: item.tipo, monto: item.monto, descripcion: item.descripcion, ms: item.ms, origen: "aviso", app: item.app, texto: item.texto });
+  if (otraFuente) mov.fuentes = [...fuentesDe(mov), otraFuente];
+  datos().porRevisar = datos().porRevisar.filter((r) => r.id !== item.id);
+  if (item.tipo === "salida" && item.esConsumo && cuenta.tipo !== "billetera") aplicarConsumo(mov, cuenta, item.descripcion);
+  save();
+  return mov;
 }
 
 // La otra mitad de una transferencia entre sus cuentas, si ya llegó.
@@ -681,6 +740,38 @@ function procesarAviso(aviso) {
 
   const propio = leido.contraparte && esNombrePropio(leido.contraparte);
   const descripcion = leido.comercio || leido.contraparte || a.titulo || a.app;
+
+  // Otra fuente confirma una compra que quedó en duda: eran dos compras.
+  const enDuda = repetidoQueConfirma(cuenta.id, leido.tipo, leido.monto, ms, a.app);
+  if (enDuda) {
+    const confirmado = crearDesdeRepetido(enDuda, a.app);
+    return { resultado: "anotado", movimientoId: confirmado.id, cuenta: cuenta.nombre, confirmado: true };
+  }
+  // La misma fuente repite el mismo aviso: ¿otra compra o repetido?
+  const previo = buscarRepetido(cuenta.id, leido.tipo, leido.monto, ms, a.app, descripcion);
+  if (previo) {
+    agregarPorRevisar({
+      ms,
+      app: a.app,
+      texto: resumen.slice(0, 300),
+      monto: leido.monto,
+      tipo: leido.tipo,
+      cuentaId: cuenta.id,
+      descripcion,
+      esConsumo: leido.esConsumo,
+      originalId: previo.id,
+      motivo: "repetido",
+    });
+    const a2 = getAjustes();
+    if (a2.alertas && a2.alertaDoble && Date.now() - ms < 6 * 3600 * 1000) {
+      encolarAlerta(
+        `⚠️ Me llegó dos veces el mismo aviso: ${fmtSoles(leido.monto)} en ${descripcion} (${cuenta.nombre}, ${a.app}).\n` +
+          "¿Te cobraron dos veces, o es el mismo aviso repetido? Revísalo en tu app del banco y respóndelo en Mis cuentas → Por revisar. Si no fuiste tú, llama a tu banco."
+      );
+      save();
+    }
+    return { resultado: "posible_repetido", movimientoId: previo.id };
+  }
   const mov = agregarMovimiento({ cuentaId: cuenta.id, tipo: leido.tipo, monto: leido.monto, descripcion, ms, origen: "aviso", app: a.app, texto: resumen });
   // Si el mismo pago estaba por revisar (llegó primero sin cuenta), ya no.
   datos().porRevisar = datos().porRevisar.filter((r) => !(Math.abs(r.monto - leido.monto) < 0.005 && Math.abs(r.ms - ms) < VENTANA_DUPLICADO_MS && r.motivo === "sin_cuenta"));
@@ -711,13 +802,22 @@ function procesarAviso(aviso) {
     return { resultado: "transferencia", movimientoId: mov.id };
   }
 
-  // Consumo con tarjeta (no Yape/Plin a una persona): también es gasto,
-  // salvo en un local donde paga los pedidos de sus clientes (esa plata se
-  // la devuelve el cliente). En otro local se le pregunta.
-  if (leido.tipo === "salida" && leido.esConsumo && cuenta.tipo !== "billetera") {
+  if (leido.tipo === "salida" && leido.esConsumo && cuenta.tipo !== "billetera") aplicarConsumo(mov, cuenta, descripcion);
+  save();
+  return { resultado: "anotado", movimientoId: mov.id, cuenta: cuenta.nombre };
+}
+
+// Consumo con tarjeta (no Yape/Plin a una persona): ¿gasto suyo o pedido de
+// un cliente? En un local de clientes, nunca es gasto; con la regla "lo que
+// no anoto es de cliente", es gasto solo si lo anotó; si no, como antes.
+function aplicarConsumo(mov, cuenta, descripcion, { alertas = true } = {}) {
+  const revisar = (opciones) => {
+    if (alertas) revisarConsumo(mov, cuenta, opciones);
+  };
+  {
     if (esLocalDeCliente(descripcion)) {
       mov.paraCliente = true;
-      revisarConsumo(mov, cuenta, { cliente: true });
+      revisar({ cliente: true });
     } else if (getAjustes().reglaAnotar) {
       // Si ya lo anotó en el grupo (monto parecido, mismo día) es gasto suyo;
       // si no, queda como pedido de cliente hasta que lo anote o lo diga en
@@ -729,14 +829,12 @@ function procesarAviso(aviso) {
         mov.porConfirmar = true;
         if (ambiguo) mov.ambiguo = true;
       }
-      revisarConsumo(mov, cuenta, { sinAnotar: !gasto });
+      revisar({ sinAnotar: !gasto });
     } else {
       anotarGasto(mov, cuenta, `💳 ${descripcion}`);
-      revisarConsumo(mov, cuenta, { preguntar: mov.gastoAuto === true });
+      revisar({ preguntar: mov.gastoAuto === true });
     }
   }
-  save();
-  return { resultado: "anotado", movimientoId: mov.id, cuenta: cuenta.nombre };
 }
 
 // "Te enviamos la constancia de pago de tu Tarjeta de Crédito Sip,
@@ -850,13 +948,20 @@ function removeMovimiento(id) {
   return true;
 }
 
-function addMovimientoManual({ cuentaId, tipo, monto, descripcion, fecha } = {}) {
+function addMovimientoManual({ cuentaId, tipo, monto, descripcion, fecha, esConsumo } = {}) {
   const c = getCuenta(cuentaId);
   if (!c) throw new Error("Elige la cuenta.");
   if (!["entrada", "salida"].includes(tipo)) throw new Error("¿Entró o salió?");
   const n = Number(monto);
   if (!Number.isFinite(n) || n <= 0) throw new Error("¿De cuánto fue?");
-  return agregarMovimiento({ cuentaId, tipo, monto: n, descripcion, origen: "manual", ...(fecha ? { fecha } : {}) });
+  const mov = agregarMovimiento({ cuentaId, tipo, monto: n, descripcion, origen: "manual", ...(fecha ? { fecha } : {}) });
+  // Una compra con tarjeta que no avisó nadie: gasto suyo si lo anotó en el
+  // grupo; si no, pedido de cliente (sin alertas: la está anotando él).
+  if (esConsumo && tipo === "salida" && c.tipo !== "billetera") {
+    aplicarConsumo(mov, c, mov.descripcion, { alertas: false });
+    save();
+  }
+  return mov;
 }
 
 // Lo que quedó por revisar: se le dice qué era.
@@ -877,6 +982,10 @@ function resolverPorRevisar(id, { accion, cuentaId, tipo, esGasto, recordar } = 
     const t = nuevoId("trf");
     mov.transferencia = t;
     agregarMovimiento({ cuentaId: otra.id, tipo: mov.tipo === "entrada" ? "salida" : "entrada", monto: mov.monto, descripcion: `Entre mis cuentas`, ms: mov.ms, origen: "manual", transferencia: t });
+  } else if (accion === "otra") {
+    if (item.motivo !== "repetido") throw new Error("¿Qué hago con eso?");
+    crearDesdeRepetido(item);
+    return true;
   } else if (accion === "anotar") {
     const c = getCuenta(cuentaId);
     if (!c) throw new Error("Elige la cuenta.");
