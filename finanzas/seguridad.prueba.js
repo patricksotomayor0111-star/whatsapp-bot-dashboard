@@ -53,7 +53,8 @@ function aLas(hora, diasDespues = 0) {
       const d = new Date(Date.now() + new Date().getTimezoneOffset() * 60000 - 5 * H);
       return d.getHours() < 5;
     })();
-    ok(madrugadaAhora || chico === 0, "un consumo chico de día con débito: sin alerta");
+    ok(madrugadaAhora || chico === 1, "un consumo chico de día con débito: sin alerta, solo la pregunta");
+    ok(madrugadaAhora || !/llama a tu banco/.test(alertas()[0]), "(la pregunta sola no dice \"llama a tu banco\")");
     ok(l.some((t) => /S\/ 250/.test(t) && /SAGA FALABELLA/.test(t) && /S\/ 100 o más/.test(t) && /llama a tu banco/.test(t)), "consumo de S/ 250: alerta \"es de S/ 100 o más\"");
     limpiarAlertas();
     cuentas.procesarAviso({ app: "Correo", remitente: "Sip <no-reply@servicioalcliente.sip.pe>", titulo: "Sip, realizaste un consumo con tu Tarjeta de Crédito Sip", texto: "Has realizado una transacción con tu Tarjeta de Crédito Sip. Tarjeta Titular: XXXXXXXXXXXX8765 Establecimiento: UNIVERSIDAD DEMO Monto: S/. 45.00", ms: Date.now() + 3000 });
@@ -78,7 +79,8 @@ function aLas(hora, diasDespues = 0) {
     ok(alertas().length === 0, "un consumo de hace 8 horas (la app se puso al día): sin alerta");
     cuentas.setAjustes({ alertas: false });
     cuentas.procesarAviso({ app: "Billetera de Google", titulo: "OTRO", texto: "PEN 500.00 con Visa •••• 4321", ms: Date.now() + 6000 });
-    ok(alertas().length === 0, "con las alertas apagadas: nada");
+    ok(alertas().length === 1 && !/llama a tu banco/.test(alertas()[0]) && /Es gasto tuyo/.test(alertas()[0]), "con las alertas apagadas: solo la pregunta \"¿es gasto tuyo?\"");
+    limpiarAlertas();
     cuentas.setAjustes({ alertas: true, alertaMonto: "50" });
     ok(cuentas.getAjustes().alertaMonto === 50, "el monto de la alerta se cambia desde el panel");
     let error = null;
@@ -88,6 +90,40 @@ function aLas(hora, diasDespues = 0) {
       error = e.message;
     }
     ok(error && /1 a 30/.test(error), "cuadre cada 99 días: no");
+
+    // ---------- ¿Es gasto tuyo o pedido de cliente? ----------
+    const cajaMod = require("./cashbox");
+    const gastos = () => cajaMod.getMovimientos().filter((m) => m.tipo === "gasto");
+    const mandarAlertas = () => cuentas.alertasPorMandar().map((x, i) => { cuentas.alertaMandada(x.id, "MSG-C" + i + "-" + x.id); return { id: "MSG-C" + i + "-" + x.id, texto: x.texto }; });
+    cuentas.procesarAviso({ app: "Correo", remitente: "Sip <no-reply@servicioalcliente.sip.pe>", titulo: "Sip, realizaste un consumo con tu Tarjeta de Crédito Sip", texto: "Has realizado una transacción con tu Tarjeta de Crédito Sip. Tarjeta Titular: XXXXXXXXXXXX8765 Establecimiento: REST BRUCE S BAR Monto: S/. 52.00", ms: Date.now() + 7000 });
+    let enviados = mandarAlertas();
+    const preguntaBruce = enviados.find((x) => /REST BRUCE S BAR/.test(x.texto));
+    ok(preguntaBruce && /Es gasto tuyo/.test(preguntaBruce.texto) && /2 = no, era pedido de un cliente/.test(preguntaBruce.texto), "consumo en un restaurante: pregunta si es gasto suyo o pedido de cliente");
+    ok(gastos().some((g) => g.monto === 52), "mientras no responde, queda como gasto");
+    const deudaAntes = saldo("SIP CREDITO");
+    let rc = cuentas.responderConsumo("3", preguntaBruce.id);
+    ok(rc && /saqué S\/ 52 de tus gastos/.test(rc.texto) && /debes/.test(rc.texto), "responde 3: sale de los gastos, y le recuerda que igual debe en la tarjeta");
+    ok(!gastos().some((g) => g.monto === 52) && saldo("SIP CREDITO") === deudaAntes, "el gasto se va; la deuda de la tarjeta se queda (es real)");
+    ok(cuentas.estado().localesCliente.includes("rest bruce s bar"), "y REST BRUCE S BAR queda como local de clientes");
+    cuentas.procesarAviso({ app: "Correo", remitente: "Sip <no-reply@servicioalcliente.sip.pe>", titulo: "Sip, realizaste un consumo con tu Tarjeta de Crédito Sip", texto: "Has realizado una transacción con tu Tarjeta de Crédito Sip. Tarjeta Titular: XXXXXXXXXXXX8765 Establecimiento: REST BRUCE S BAR Monto: S/. 38.00", ms: Date.now() + 8000 });
+    enviados = mandarAlertas();
+    ok(!gastos().some((g) => g.monto === 38) && !enviados.some((x) => /Es gasto tuyo/.test(x.texto)), "el siguiente en REST BRUCE S BAR: no es gasto y no pregunta");
+    ok(enviados.some((x) => /pedido de cliente \(no es gasto tuyo\)/.test(x.texto)), "(la alerta de crédito avisa que lo tomó como pedido de cliente)");
+    cuentas.procesarAviso({ app: "Billetera de Google", titulo: "IZI*PEQUE MUNDO", texto: "PEN 55.00 con Visa •••• 4321", ms: Date.now() + 9000 });
+    enviados = mandarAlertas();
+    const preguntaIzi = enviados.find((x) => /PEQUE MUNDO/.test(x.texto));
+    rc = cuentas.responderConsumo("1", null, { permitirSuelto: true });
+    ok(rc && /Queda como gasto tuyo/.test(rc.texto) && gastos().some((g) => g.monto === 55), "\"1\" sin citar (una sola pregunta abierta): queda como gasto suyo");
+    ok(cuentas.responderConsumo("1", null, { permitirSuelto: true }) === null, "otro \"1\" suelto ya no es para eso (va a otras preguntas)");
+    ok(cuentas.responderConsumo("2", preguntaIzi.id) !== null && !gastos().some((g) => g.monto === 55), "cambia de idea citándola: \"2\" lo saca de los gastos");
+    const izi = cuentas.estado().movimientos.find((m) => /PEQUE MUNDO/.test(m.descripcion));
+    cuentas.marcarGastoPropio(izi.id);
+    ok(gastos().some((g) => g.monto === 55) && !cuentas.estado().movimientos.find((m) => m.id === izi.id).paraCliente, "desde el panel: \"sí era gasto mío\" lo vuelve a anotar");
+    cuentas.marcarParaCliente(izi.id);
+    ok(!gastos().some((g) => g.monto === 55), "y \"era de cliente\" desde el panel lo saca");
+    ok(cuentas.responderConsumo("cliente", null, { permitirSuelto: false }) === null, "\"cliente\" suelto con otra pregunta del bot abierta: no lo toma");
+    cuentas.setLocalesCliente(["Pollería El Rey", "x"]);
+    ok(JSON.stringify(cuentas.estado().localesCliente) === '["polleria el rey"]', "la lista de locales se edita desde el panel");
 
     // ---------- La app o el Gmail dejan de mandar ----------
     const mediodiaManana = aLas(12, 1) + 2 * H > Date.now() + 24 * H ? aLas(12, 1) : aLas(12, 2);

@@ -396,6 +396,9 @@ const responderCuentas = (fn) => (req, res) => {
 app.post("/api/cuentas", responderCuentas((req) => cuentasMovil.addCuenta(req.body || {})));
 app.post("/api/cuentas/nombre", responderCuentas((req) => ({ nombre: cuentasMovil.setNombrePropio(req.body?.nombre) })));
 app.post("/api/cuentas/llave-nueva", responderCuentas(() => ({ token: cuentasMovil.cambiarToken() })));
+app.post("/api/cuentas/movimientos/:id/cliente", responderCuentas((req) => cuentasMovil.marcarParaCliente(req.params.id, { siempre: Boolean(req.body?.siempre) })));
+app.post("/api/cuentas/movimientos/:id/gasto", responderCuentas((req) => cuentasMovil.marcarGastoPropio(req.params.id)));
+app.post("/api/cuentas/locales", responderCuentas((req) => ({ locales: cuentasMovil.setLocalesCliente(req.body?.lista) })));
 app.post("/api/cuentas/ajustes", responderCuentas((req) => cuentasMovil.setAjustes(req.body || {})));
 app.post("/api/cuentas/cuadre-ahora", responderCuentas(() => {
   cuentasMovil.pedirCuadre();
