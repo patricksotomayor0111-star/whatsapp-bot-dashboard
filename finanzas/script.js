@@ -5097,7 +5097,26 @@ function pintarRevisarBancos() {
     arriba.appendChild(elB("span", "shrink-0 text-sm font-bold text-slate-800", signo + formatSoles(item.monto)));
     fila.appendChild(arriba);
 
-    if (item.motivo === "transferencia") {
+    if (item.motivo === "repetido") {
+      const cuenta = bancosDatos.cuentas.find((c) => c.id === item.cuentaId);
+      fila.appendChild(
+        elB(
+          "p",
+          "text-xs font-semibold text-amber-700",
+          `Llegó otra vez el mismo aviso de ${item.app}: ${formatSoles(item.monto)} en ${item.descripcion || "?"}${cuenta ? ` (${cuenta.nombre})` : ""}. ¿Fue otra compra igual, o es el mismo aviso repetido? Mira tu app del banco.`
+        )
+      );
+      const botones = elB("div", "flex gap-2 flex-wrap");
+      botones.appendChild(
+        botonB("Fue otra compra", "bg-brand-green text-white", () => accionBancos(`/api/cuentas/revisar/${encodeURIComponent(item.id)}`, "POST", { accion: "otra" }))
+      );
+      botones.appendChild(
+        botonB("Es el mismo (no contar)", "bg-white border border-slate-200 text-slate-600", () =>
+          accionBancos(`/api/cuentas/revisar/${encodeURIComponent(item.id)}`, "POST", { accion: "ignorar" })
+        )
+      );
+      fila.appendChild(botones);
+    } else if (item.motivo === "transferencia") {
       const pregunta = item.tipo === "entrada" ? "Pasó entre tus cuentas: ¿de qué cuenta tuya salió?" : "Pasó entre tus cuentas: ¿a qué cuenta tuya fue?";
       fila.appendChild(elB("p", "text-xs font-semibold text-amber-700", pregunta));
       const otras = cuentas.filter((c) => !item.movimientoId || c.id !== (bancosDatos.movimientos.find((m) => m.id === item.movimientoId) || {}).cuentaId);
@@ -5519,7 +5538,20 @@ document.getElementById("bancosAddMovBtn").addEventListener("click", () => {
   g2.appendChild(campoB("Fecha", fecha));
   f.appendChild(g2);
   f.appendChild(campoB("Descripción", desc));
-  f.appendChild(elB("p", "text-[11px] text-slate-400", "Solo mueve el saldo de la cuenta (no es ganancia ni gasto). Úsalo para lo que no avisó el celular."));
+  const compra = elB("label", "flex items-start gap-2 text-xs text-slate-600");
+  const chkCompra = inputB("checkbox");
+  chkCompra.checked = true;
+  compra.appendChild(chkCompra);
+  compra.appendChild(elB("span", null, "Es una compra con tarjeta (gasto mío si la anoto en el grupo; si no, pedido de cliente)"));
+  f.appendChild(compra);
+  const mostrarCompra = () => {
+    const c = bancosDatos.cuentas.find((x) => x.id === cuenta.value);
+    compra.classList.toggle("hidden", !(tipo.value === "salida" && c && c.tipo !== "billetera"));
+  };
+  cuenta.addEventListener("change", mostrarCompra);
+  tipo.addEventListener("change", mostrarCompra);
+  mostrarCompra();
+  f.appendChild(elB("p", "text-[11px] text-slate-400", "Úsalo para lo que no avisó el celular ni el correo. Si no es una compra, solo mueve el saldo (no es ganancia ni gasto)."));
   const botones = elB("div", "flex gap-2");
   const cerrar = () => {
     cont.classList.add("hidden");
@@ -5533,6 +5565,7 @@ document.getElementById("bancosAddMovBtn").addEventListener("click", () => {
         monto: Number(String(monto.value).replace(",", ".")),
         descripcion: desc.value,
         fecha: fecha.value || undefined,
+        esConsumo: !compra.classList.contains("hidden") && chkCompra.checked,
       });
       if (ok) cerrar();
     })

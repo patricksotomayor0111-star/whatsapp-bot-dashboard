@@ -152,7 +152,7 @@ correrComo("prueba", () => {
   const texto = cuentas.textoSaldos();
   ok(/🏦 Tus cuentas: Yape S\/ 100/.test(texto) && /💳 Sip crédito: debes S\/ 0/.test(texto), "el cierre trae los saldos");
   const token = cuentas.getToken();
-  ok(cuentas.tokenValido(token) && !cuentas.tokenValido("x" + token.slice(1)), "la llave de la app se valida");
+  ok(cuentas.tokenValido(token) && !cuentas.tokenValido((token[0] === "x" ? "y" : "x") + token.slice(1)), "la llave de la app se valida");
 });
 
 fs.rmSync(CARPETA, { recursive: true, force: true });
