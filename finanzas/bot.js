@@ -1953,7 +1953,9 @@ async function startBot(userId) {
   const sock = makeWASocket({
     version,
     auth: state,
-    logger: P({ level: "silent" }),
+    // Diagnóstico (2/12): los avisos y errores internos de WhatsApp van al
+    // registro. Con "silent" no se veía por qué dejaron de llegar mensajes.
+    logger: P({ level: process.env.MORA_LOG_WHATSAPP || "warn" }),
   });
 
   bot.sock = sock;
