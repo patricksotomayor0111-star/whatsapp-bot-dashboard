@@ -27,6 +27,10 @@ correrComo("prueba", () => {
   let t = Date.now();
   const aviso = (app, titulo, texto) => cuentas.procesarAviso({ app, titulo, texto, ms: (t += 1000) });
 
+  // (Acá se prueba la regla de antes: todo consumo con tarjeta es gasto. La
+  // de "lo que no anoto es pedido de cliente" está en anotar.prueba.js.)
+  cuentas.setAjustes({ reglaAnotar: false });
+
   // ---------- Arranca con los saldos que pone él ----------
   cuentas.addCuenta({ nombre: "Yape", tipo: "billetera", saldoInicial: 100 });
   cuentas.addCuenta({ nombre: "Interbank", tipo: "debito", saldoInicial: 50, palabras: ["interbank", "plin"] });

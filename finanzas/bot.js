@@ -1763,6 +1763,11 @@ async function checkCuentasMovil(bot) {
       const enviado = await enviarMensaje(bot, chatId, { text: alerta.texto });
       cuentasMovil.alertaMandada(alerta.id, enviado?.key?.id);
     }
+    const resumen = cuentasMovil.resumenPorMandar();
+    if (resumen) {
+      const enviado = await enviarMensaje(bot, chatId, { text: resumen.texto });
+      cuentasMovil.resumenMandado(enviado?.key?.id, resumen);
+    }
     const cuadre = cuentasMovil.cuadrePorMandar();
     if (cuadre) {
       const enviado = await enviarMensaje(bot, chatId, { text: cuadre.texto });
@@ -2107,11 +2112,15 @@ async function procesarMensajes(bot, messages) {
       } catch (err) {
         respuestaCuadre = { texto: "No pude ajustar: " + err.message };
       }
-      // Respuesta a "¿Es gasto tuyo?" de un consumo con tarjeta (1 / 2 / 3).
+      // Respuesta al resumen de consumos no anotados ("2", "1 3") o a
+      // "¿Es gasto tuyo?" de un consumo (1 / 2 / 3).
       if (!respuestaCuadre) {
         const otraPreguntaAbierta = [...bot.preguntas.values()].some((p) => p.chatId === chatId && Date.now() - p.cuando < RESPUESTA_SUELTA_MS);
+        const citadoId = contextoCitado(msg)?.stanzaId;
         try {
-          respuestaCuadre = cuentasMovil.responderConsumo(rawText, contextoCitado(msg)?.stanzaId, { permitirSuelto: !otraPreguntaAbierta });
+          respuestaCuadre =
+            cuentasMovil.responderResumen(rawText, citadoId, { permitirSuelto: !otraPreguntaAbierta }) ||
+            cuentasMovil.responderConsumo(rawText, citadoId, { permitirSuelto: !otraPreguntaAbierta });
         } catch (err) {
           respuestaCuadre = { texto: "No pude cambiarlo: " + err.message };
         }
