@@ -41,6 +41,9 @@ function aLas(hora, diasDespues = 0) {
     cuentas.addCuenta({ nombre: "SIP CREDITO", tipo: "credito", saldoInicial: 0, palabras: ["sip"], ultimos4: "8765" });
     const a = cuentas.getAjustes();
     ok(a.alertas && a.alertaMonto === 100 && a.cuadreCadaDias === 3 && a.avisoDetenida, "de entrada: alertas prendidas, S/ 100, cuadre cada 3 días");
+    ok(a.reglaAnotar && a.margenUnion === 5 && a.horaResumen === 3 && !a.preguntarConsumos, "y la regla \"lo que no anoto es de cliente\", margen S/ 5, resumen a las 3 am");
+    // (Acá: la pregunta por cada consumo, con la regla de antes. La nueva, en anotar.prueba.js.)
+    cuentas.setAjustes({ reglaAnotar: false, preguntarConsumos: true });
 
     // ---------- Alertas de tarjetas ----------
     const tarde = aLas(15) - 24 * H; // ayer 3 pm (reciente, de día)

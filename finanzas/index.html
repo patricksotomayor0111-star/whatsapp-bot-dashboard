@@ -1198,7 +1198,12 @@
               <label class="flex items-start gap-2"><input id="bancosAlertaDoble" type="checkbox" class="mt-1" /><span>parece un doble cobro (mismo monto, minutos después)</span></label>
               <label class="flex items-start gap-2"><input id="bancosAlertaMadrugada" type="checkbox" class="mt-1" /><span>es de madrugada (12 a 5 am)</span></label>
             </div>
-            <label class="flex items-start gap-2"><input id="bancosPreguntarConsumos" type="checkbox" class="mt-1" /><span>Preguntarme si cada consumo con tarjeta es <b>gasto mío</b> o <b>pedido de un cliente</b></span></label>
+            <label class="flex items-start gap-2"><input id="bancosReglaAnotar" type="checkbox" class="mt-1" /><span><b>Lo que no anoto en el grupo es pedido de cliente</b> (no es gasto mío). Lo que anoto sí es gasto mío.</span></label>
+            <div class="pl-6 space-y-1.5">
+              <label class="flex items-center gap-2 flex-wrap"><span>Juntar lo que anoto con el cobro del banco si la diferencia es de hasta S/</span><input id="bancosMargenUnion" type="number" step="0.5" inputmode="decimal" class="w-20 bg-white rounded-lg px-2 py-1 border border-slate-200" /></label>
+              <label class="flex items-center gap-2 flex-wrap"><span>Mandarme la lista de lo no anotado a las</span>
+                <select id="bancosHoraResumen" class="bg-white rounded-lg px-2 py-1 border border-slate-200"></select></label>
+            </div>
             <label class="flex items-start gap-2"><input id="bancosAvisoDetenida" type="checkbox" class="mt-1" /><span>Avisarme si la app del celular (24 h) o el Gmail (48 h) dejan de mandar</span></label>
             <label class="flex items-center gap-2 flex-wrap"><span><b>Cuadre de saldos</b> por WhatsApp</span>
               <select id="bancosCuadreDias" class="bg-white rounded-lg px-2 py-1 border border-slate-200">

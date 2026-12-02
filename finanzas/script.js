@@ -5358,7 +5358,8 @@ function etiquetaOrigenB(m) {
   if (m.transferencia) return m.transferencia === "pendiente" ? "↔️ entre mis cuentas (por revisar)" : "↔️ entre mis cuentas";
   const partes = [m.origen !== "aviso" ? "✍️ a mano" : m.app === "Correo" ? "📧 correo" : `📱 ${m.app || "aviso"}`];
   if (m.gastoId) partes.push("💳 gasto en caja");
-  if (m.paraCliente) partes.push("🍽️ pedido de cliente");
+  if (m.paraCliente) partes.push(m.porConfirmar ? "🍽️ no lo anotaste: pedido de cliente" : "🍽️ pedido de cliente");
+  if (m.unidoConDiferencia) partes.push(`anotaste ${m.unidoConDiferencia > 0 ? "+" : "−"}${formatSoles(Math.abs(m.unidoConDiferencia))}`);
   return partes.join(" · ");
 }
 
@@ -5588,7 +5589,17 @@ document.getElementById("bancosLlaveNueva").addEventListener("click", async () =
 // ---------- Alertas, cuadre y respaldo ----------
 // Mientras cambia algo y no guarda, la pantalla (que se refresca cada 5 s)
 // no le pisa lo que marcó.
-const IDS_AJUSTES_BANCOS = ["bancosAlertas", "bancosAlertaCredito", "bancosAlertaMonto", "bancosAlertaDoble", "bancosAlertaMadrugada", "bancosPreguntarConsumos", "bancosAvisoDetenida", "bancosCuadreDias"];
+const IDS_AJUSTES_BANCOS = ["bancosAlertas", "bancosAlertaCredito", "bancosAlertaMonto", "bancosAlertaDoble", "bancosAlertaMadrugada", "bancosReglaAnotar", "bancosMargenUnion", "bancosHoraResumen", "bancosAvisoDetenida", "bancosCuadreDias"];
+(function llenarHorasResumen() {
+  const sel = document.getElementById("bancosHoraResumen");
+  for (let h = 0; h < 24; h++) {
+    const o = document.createElement("option");
+    o.value = String(h);
+    const doce = h % 12 === 0 ? 12 : h % 12;
+    o.textContent = `${doce} ${h < 12 ? "am" : "pm"}${h === 3 ? " (con el cierre)" : ""}`;
+    sel.appendChild(o);
+  }
+})();
 let ajustesBancosSinGuardar = false;
 IDS_AJUSTES_BANCOS.forEach((id) => {
   const el = document.getElementById(id);
@@ -5608,7 +5619,9 @@ function pintarSeguridadBancos() {
   poner("bancosAlertaDoble", !!a.alertaDoble, "checked");
   poner("bancosAlertaMadrugada", !!a.alertaMadrugada, "checked");
   poner("bancosAvisoDetenida", !!a.avisoDetenida, "checked");
-  poner("bancosPreguntarConsumos", a.preguntarConsumos !== false, "checked");
+  poner("bancosReglaAnotar", a.reglaAnotar !== false, "checked");
+  poner("bancosMargenUnion", a.margenUnion ?? 5, "value");
+  poner("bancosHoraResumen", String(a.horaResumen ?? 3), "value");
 
   const locales = document.getElementById("bancosLocales");
   locales.innerHTML = "";
@@ -5653,7 +5666,9 @@ document.getElementById("bancosAjustesGuardar").addEventListener("click", async 
     alertaDoble: valor("bancosAlertaDoble").checked,
     alertaMadrugada: valor("bancosAlertaMadrugada").checked,
     avisoDetenida: valor("bancosAvisoDetenida").checked,
-    preguntarConsumos: valor("bancosPreguntarConsumos").checked,
+    reglaAnotar: valor("bancosReglaAnotar").checked,
+    margenUnion: valor("bancosMargenUnion").value || 0,
+    horaResumen: valor("bancosHoraResumen").value,
     cuadreCadaDias: valor("bancosCuadreDias").value,
   });
   if (ok) {

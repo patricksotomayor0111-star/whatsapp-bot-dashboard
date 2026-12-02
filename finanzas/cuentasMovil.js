@@ -89,6 +89,7 @@ const almacen = crearAlmacen("cuentas-movil-data.json", function (parsed) {
     // Pedidos de clientes pagados con tarjeta (no son gasto suyo).
     localesCliente: Array.isArray(p.localesCliente) ? p.localesCliente : [],
     preguntasConsumo: Array.isArray(p.preguntasConsumo) ? p.preguntasConsumo : [],
+    resumenes: Array.isArray(p.resumenes) ? p.resumenes : [],
   };
 });
 const datos = almacen.datos;
@@ -382,6 +383,36 @@ function buscarGastoEscrito(monto, ms) {
   );
 }
 
+// Lo que anotó en el grupo ese día laboral con un monto parecido (hasta el
+// margen). Gana el más cercano; si hay dos igual de cerca, no se adivina.
+function buscarGastoParecido(monto, fecha) {
+  const margen = getAjustes().margenUnion;
+  const unidos = gastosYaUnidos();
+  const candidatos = caja()
+    .getMovimientos()
+    .filter((g) => g.tipo === "gasto" && g.fecha === fecha && !unidos.has(g.id) && Math.abs(g.monto - monto) <= margen + 0.005)
+    .map((g) => ({ g, dif: Math.abs(g.monto - monto) }))
+    .sort((a, b) => a.dif - b.dif);
+  if (!candidatos.length) return { gasto: null, ambiguo: false };
+  if (candidatos.length > 1 && Math.abs(candidatos[0].dif - candidatos[1].dif) < 0.005) return { gasto: null, ambiguo: true };
+  return { gasto: candidatos[0].g, ambiguo: false };
+}
+
+function unirConGasto(mov, c, gasto) {
+  mov.gastoId = gasto.id;
+  mov.gastoAuto = false;
+  delete mov.paraCliente;
+  delete mov.porConfirmar;
+  delete mov.ambiguo;
+  if (Math.abs(gasto.monto - mov.monto) >= 0.005) mov.unidoConDiferencia = r2(gasto.monto - mov.monto);
+  try {
+    // Lo pagó con tarjeta: no salió del efectivo.
+    caja().editMovimientoPorId(gasto.id, { lugarId: lugarDe(c) });
+  } catch (err) {
+    console.error("No se pudo poner el lugar del gasto:", err.message);
+  }
+}
+
 function anotarGasto(mov, c, descripcion) {
   const escrito = buscarGastoEscrito(mov.monto, mov.ms);
   if (escrito) {
@@ -411,6 +442,25 @@ function anotarGasto(mov, c, descripcion) {
 // se queda el que escribió él (con su descripción) y se borra el automático.
 function unirGastoEscrito(gastoId, monto) {
   const ahora = Date.now();
+  // Un consumo con tarjeta que todavía no había anotado (quedó como pedido
+  // de cliente): con lo que escribe pasa a ser gasto suyo. Monto parecido
+  // (hasta el margen), del mismo día laboral; gana el más cercano.
+  const gasto = caja()
+    .getMovimientos()
+    .find((g) => g.id === gastoId);
+  const fecha = gasto ? gasto.fecha : fechaHoraDe(ahora).fecha;
+  const margen = getAjustes().margenUnion;
+  const sinAnotar = datos()
+    .movimientos.filter((m) => m.porConfirmar && m.paraCliente && !m.gastoId && m.fecha === fecha && Math.abs(m.monto - monto) <= margen + 0.005)
+    .sort((a, b) => Math.abs(a.monto - monto) - Math.abs(b.monto - monto));
+  if (sinAnotar.length && gasto) {
+    const c = getCuenta(sinAnotar[0].cuentaId);
+    if (c) {
+      unirConGasto(sinAnotar[0], c, gasto);
+      save();
+      return sinAnotar[0];
+    }
+  }
   const mov = datos().movimientos.find(
     (m) => m.gastoAuto && m.gastoId && Math.abs(m.monto - monto) < 0.005 && Math.abs(ahora - m.ms) < VENTANA_GASTO_MS
   );
@@ -668,6 +718,18 @@ function procesarAviso(aviso) {
     if (esLocalDeCliente(descripcion)) {
       mov.paraCliente = true;
       revisarConsumo(mov, cuenta, { cliente: true });
+    } else if (getAjustes().reglaAnotar) {
+      // Si ya lo anotó en el grupo (monto parecido, mismo día) es gasto suyo;
+      // si no, queda como pedido de cliente hasta que lo anote o lo diga en
+      // el resumen.
+      const { gasto, ambiguo } = buscarGastoParecido(mov.monto, mov.fecha);
+      if (gasto) unirConGasto(mov, cuenta, gasto);
+      else {
+        mov.paraCliente = true;
+        mov.porConfirmar = true;
+        if (ambiguo) mov.ambiguo = true;
+      }
+      revisarConsumo(mov, cuenta, { sinAnotar: !gasto });
     } else {
       anotarGasto(mov, cuenta, `💳 ${descripcion}`);
       revisarConsumo(mov, cuenta, { preguntar: mov.gastoAuto === true });
@@ -852,7 +914,11 @@ const AJUSTES_BASE = {
   alertaMadrugada: true,
   avisoDetenida: true,
   cuadreCadaDias: 3,
-  preguntarConsumos: true,
+  // Lo que no anota en el grupo es pedido de cliente; lo que anota, gasto suyo.
+  reglaAnotar: true,
+  margenUnion: 5, // S/: lo que anota y lo que cobró el banco pueden diferir hasta esto
+  horaResumen: 3, // el resumen de lo no anotado (3 am = junto al cierre del día)
+  preguntarConsumos: false, // (la pregunta por cada consumo; reemplazada por el resumen)
 };
 const HORA_CUADRE = 20; // 8 pm
 const HORAS_SIN_APP = 24;
@@ -877,13 +943,23 @@ function getAjustes() {
 
 function setAjustes(cambios = {}) {
   const a = getAjustes();
-  for (const k of ["alertas", "alertaCredito", "alertaDoble", "alertaMadrugada", "avisoDetenida", "preguntarConsumos"]) {
+  for (const k of ["alertas", "alertaCredito", "alertaDoble", "alertaMadrugada", "avisoDetenida", "preguntarConsumos", "reglaAnotar"]) {
     if (cambios[k] !== undefined) a[k] = Boolean(cambios[k]);
   }
   if (cambios.alertaMonto !== undefined) {
     const n = Number(String(cambios.alertaMonto).replace(",", "."));
     if (!Number.isFinite(n) || n < 0) throw new Error("Pon el monto de la alerta, por ejemplo 100.");
     a.alertaMonto = r2(n);
+  }
+  if (cambios.margenUnion !== undefined) {
+    const n = Number(String(cambios.margenUnion).replace(",", "."));
+    if (!(n >= 0 && n <= 100)) throw new Error("El margen va de S/ 0 a S/ 100.");
+    a.margenUnion = r2(n);
+  }
+  if (cambios.horaResumen !== undefined) {
+    const n = Math.round(Number(cambios.horaResumen));
+    if (!(n >= 0 && n <= 23)) throw new Error("La hora del resumen va de 0 a 23.");
+    a.horaResumen = n;
   }
   if (cambios.cuadreCadaDias !== undefined) {
     const n = Math.round(Number(cambios.cuadreCadaDias));
@@ -953,6 +1029,7 @@ function marcarParaCliente(id, { siempre = false } = {}) {
   if (mov.gastoId) caja().removeMovimientoPorId(mov.gastoId);
   delete mov.gastoId;
   delete mov.gastoAuto;
+  delete mov.porConfirmar;
   mov.paraCliente = true;
   if (siempre && mov.descripcion) {
     const local = limpiarNombre(mov.descripcion);
@@ -969,6 +1046,8 @@ function marcarGastoPropio(id) {
   const cuenta = getCuenta(mov.cuentaId);
   if (!cuenta) throw new Error("Esa cuenta ya no está.");
   delete mov.paraCliente;
+  delete mov.porConfirmar;
+  delete mov.ambiguo;
   if (!mov.gastoId) anotarGasto(mov, cuenta, `💳 ${mov.descripcion}`);
   mov.consumoConfirmado = true;
   save();
@@ -1018,7 +1097,7 @@ function responderConsumo(texto, citadoId, { permitirSuelto = false } = {}) {
 }
 
 // Un consumo con tarjeta recién anotado: ¿hay que avisar o preguntar?
-function revisarConsumo(mov, cuenta, { preguntar = false, cliente = false } = {}) {
+function revisarConsumo(mov, cuenta, { preguntar = false, cliente = false, sinAnotar = false } = {}) {
   const a = getAjustes();
   // Avisos viejos (la app o el Gmail se pusieron al día): no se alerta.
   if (Date.now() - mov.ms > 6 * 3600 * 1000) return;
@@ -1042,6 +1121,7 @@ function revisarConsumo(mov, cuenta, { preguntar = false, cliente = false } = {}
   const lineas = [`${motivos.length ? "🔔" : "💳"} Consumo con tu ${cuenta.nombre}: ${fmtSoles(mov.monto)}${donde} (${ddmmDe(mov.ms)} ${mov.hora}).`, ...motivos];
   if (motivos.length) lineas.push("Si no fuiste tú, llama a tu banco ya.");
   if (cliente && motivos.length) lineas.push("🍽️ Lo tomé como pedido de cliente (no es gasto tuyo).");
+  if (sinAnotar && motivos.length) lineas.push("🍽️ Todavía no lo anotaste: si es gasto tuyo, anótalo en el grupo; si no, queda como pedido de cliente.");
   if (pregunta) {
     lineas.push(
       "",
@@ -1095,6 +1175,79 @@ function revisarSalud(ahora = Date.now()) {
     (h) =>
       `⚠️ No me llegan correos de tus bancos desde hace ${textoHoras(h)}.\nSi hiciste yapeos o compras en ese tiempo, revisa en Google Apps Script que "MORA CORREOS" siga instalado.`
   );
+}
+
+// ---------- Resumen de los consumos que no anotó ----------
+/** null, o { texto, movimientos } si toca mandar el resumen ahora. */
+function resumenPorMandar(ahora = Date.now()) {
+  const a = getAjustes();
+  if (!a.reglaAnotar) return null;
+  if (horaPeruDe(ahora) !== a.horaResumen) return null;
+  const dia = fechaHoraDe(ahora - 3600 * 1000).fecha; // el día laboral que se cierra
+  if (datos().resumenes.some((r) => r.dia === dia)) return null;
+  const pendientes = datos().movimientos.filter((m) => m.porConfirmar && m.paraCliente && !m.gastoId && !m.resumido && m.fecha <= dia);
+  if (!pendientes.length) return null;
+  const lineas = pendientes.map((m, i) => {
+    const c = getCuenta(m.cuentaId);
+    return `${i + 1}. ${fmtSoles(m.monto)} en ${m.descripcion || "?"} (${c ? c.nombre : "?"}, ${ddmmDe(m.ms)} ${m.hora})${m.ambiguo ? " ⚠️ anotaste dos montos parecidos ese día" : ""}`;
+  });
+  return {
+    dia,
+    movimientos: pendientes.map((m) => m.id),
+    texto: [
+      "🍽️ Consumos con tarjeta que no anotaste: los tomé como pedidos de clientes (no son gasto tuyo).",
+      ...lineas,
+      "",
+      "Si alguno era gasto tuyo, responde citando este mensaje con su número (ej: 2, o 1 3). Si era todo de clientes, no respondas.",
+    ].join("\n"),
+  };
+}
+
+function resumenMandado(mensajeId, resumen) {
+  datos().resumenes.push({ dia: resumen.dia, mensajeId: mensajeId || null, movimientos: resumen.movimientos, ms: Date.now() });
+  if (datos().resumenes.length > 60) datos().resumenes.splice(0, datos().resumenes.length - 60);
+  for (const id of resumen.movimientos) {
+    const m = getMovimiento(id);
+    if (m) m.resumido = true;
+  }
+  save();
+}
+
+/**
+ * Respuesta al resumen: los números de los que sí eran gasto suyo ("2",
+ * "1 3", "1, 3", "todos"). Citando; sin citar solo si hay un resumen de las
+ * últimas 12 horas sin responder y el bot no tiene otra pregunta abierta.
+ */
+function responderResumen(texto, citadoId, { permitirSuelto = false } = {}) {
+  const n = normalizar(texto).trim();
+  const todos = /^(todos|todas|todo)$/.test(n);
+  if (!todos && !/^\d{1,2}([\s,y]+\d{1,2})*$/.test(n)) return null;
+  const lista = datos().resumenes;
+  let r = citadoId ? lista.find((x) => x.mensajeId && x.mensajeId === citadoId) : null;
+  if (!r) {
+    if (citadoId || !permitirSuelto) return null;
+    const ultimo = lista[lista.length - 1];
+    if (!ultimo || ultimo.respondido || Date.now() - ultimo.ms > 12 * 3600 * 1000) return null;
+    r = ultimo;
+  }
+  const numeros = todos ? r.movimientos.map((_, i) => i + 1) : [...new Set(n.split(/[\s,y]+/).filter(Boolean).map(Number))];
+  const hechos = [];
+  const malos = [];
+  for (const k of numeros) {
+    const id = r.movimientos[k - 1];
+    const mov = id ? getMovimiento(id) : null;
+    if (!mov) {
+      malos.push(k);
+      continue;
+    }
+    marcarGastoPropio(mov.id);
+    delete mov.porConfirmar;
+    hechos.push(`• ${fmtSoles(mov.monto)} en ${mov.descripcion}`);
+  }
+  r.respondido = true;
+  save();
+  if (!hechos.length) return { texto: `No encontré ${malos.length === 1 ? "ese número" : "esos números"} en el resumen (van del 1 al ${r.movimientos.length}).` };
+  return { texto: ["✅ Anoté como gasto tuyo:", ...hechos, ...(malos.length ? [`(No encontré: ${malos.join(", ")})`] : [])].join("\n") };
 }
 
 // ---------- El cuadre ----------
@@ -1429,6 +1582,9 @@ module.exports = {
   marcarParaCliente,
   marcarGastoPropio,
   responderConsumo,
+  resumenPorMandar,
+  resumenMandado,
+  responderResumen,
   alertasPorMandar,
   alertaMandada,
   revisarSalud,
