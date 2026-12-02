@@ -90,6 +90,8 @@ const almacen = crearAlmacen("cuentas-movil-data.json", function (parsed) {
     localesCliente: Array.isArray(p.localesCliente) ? p.localesCliente : [],
     preguntasConsumo: Array.isArray(p.preguntasConsumo) ? p.preguntasConsumo : [],
     resumenes: Array.isArray(p.resumenes) ? p.resumenes : [],
+    // Hasta qué versión de las reglas se releyeron los "Por revisar".
+    reglasReleidas: Number(p.reglasReleidas) || 0,
   };
 });
 const datos = almacen.datos;
@@ -148,8 +150,12 @@ function leerUltimos4(texto) {
 const PALABRAS_ENTRADA = /\b(te envio|te ha plineado|te plineo|te pago|te yapeo|te transfirio|te deposito|recibiste|te abono|abono a tu|deposito en tu)\b/;
 const PALABRAS_SALIDA =
   /\b(yapeaste|plineaste|pagaste|enviaste|transferiste|realizaste|has realizado|consumo|compra|cargo|retiro|retiraste|debito automatico|pago de servicio|acabas de yapear|pago fue realizado|constancia de pago|constancia de recarga|constancia de transferencia|pago plin)\b/;
-// "¡Tu pago en Yape Promos fue exitoso!"
-const PAGO_EXITOSO = /\btu pago (?:en [^.!]{1,40} )?fue (?:exitoso|realizado)\b/;
+// "¡Tu pago en Yape Promos fue exitoso!", "¡Yapeo aprobado! Tu pago en Papa
+// Johns App 3 por S/26.9 fue exitoso." (el monto trae punto: no se corta ahí).
+const PAGO_EXITOSO = /\btu pago (?:en [^!]{1,60}? )?fue (?:exitoso|realizado)\b|\byapeo aprobado\b/;
+// Recompensas de la tarjeta (Sip): "¡Tu compra te devolvió plata! Acumulaste
+// S/0.35 con tu tarjeta". Es plata que se junta aparte, no un gasto.
+const RECOMPENSA = /\b(te devolvio plata|acumulaste (?:s\/|pen|soles))/;
 const PALABRAS_CONSUMO = /\b(consumo|compra|transaccion|cargo|pago en|establecimiento)\b/;
 // Pagos, recargas y transferencias: no son consumos con tarjeta aunque
 // digan "Cuenta cargo".
@@ -186,12 +192,13 @@ function leerAviso({ app = "", titulo = "", texto = "" } = {}) {
   const esBilleteraGoogle = /billetera|wallet|google pay/.test(appN);
 
   let tipo = null;
-  if (PALABRAS_ENTRADA.test(n)) tipo = "entrada";
+  const recompensa = RECOMPENSA.test(n);
+  if (recompensa || PALABRAS_ENTRADA.test(n)) tipo = "entrada";
   else if (PALABRAS_SALIDA.test(n) || PAGO_EXITOSO.test(n) || esBilleteraGoogle) tipo = "salida";
 
   let ignorar = null;
   if (NO_MUEVE.test(normalizar(`${titulo} ${String(texto).slice(0, 200)}`))) ignorar = "no_mueve";
-  else if (PUBLICIDAD.test(normalizar(cercaDelMonto(completo)))) ignorar = "publicidad";
+  else if (!recompensa && PUBLICIDAD.test(normalizar(cercaDelMonto(completo)))) ignorar = "publicidad";
 
   // Quién le mandó: "Yape! Rosa Maria Flores Huaman te envió un pago
   // por S/ 5" -> "Rosa Maria Flores Huaman".
@@ -218,10 +225,12 @@ function leerAviso({ app = "", titulo = "", texto = "" } = {}) {
 
   const pagoTarjeta = PAGO_TARJETA.test(n);
   const esConsumo =
+    !recompensa &&
     tipo === "salida" && !pagoTarjeta && !NO_ES_CONSUMO.test(n) && (esBilleteraGoogle || PALABRAS_CONSUMO.test(n) || Boolean(comercio)) && !contraparte;
   return {
     tipo,
     ignorar,
+    recompensa,
     pagoTarjeta,
     destino: mDestino ? mDestino[1].trim() : null,
     monto,
@@ -488,7 +497,18 @@ function cuentaParaAviso(aviso, leido) {
     if (porTarjeta) return porTarjeta;
   }
   const donde = normalizar(`${aviso.app} ${aviso.titulo} ${aviso.remitente || ""}`);
-  let candidatas = cuentas.filter((c) => (c.palabras || []).some((p) => donde.includes(p)));
+  const normales = cuentas.filter((c) => !c.recompensasDe);
+  let candidatas = normales.filter((c) => (c.palabras || []).some((p) => donde.includes(p)));
+  // También por el nombre: un aviso de "Sip" puede ir a las cuentas que se
+  // llaman "SIP …" aunque no tengan la palabra puesta.
+  const app = normalizar(aviso.app);
+  if (app.length >= 3 && !esCorreo(aviso.app)) {
+    const porNombre = normales.filter((c) => !candidatas.includes(c) && normalizar(c.nombre).split(" ").includes(app));
+    const tipoCalza = (c) => (leido.credito ? c.tipo === "credito" : leido.debito ? c.tipo !== "credito" : true);
+    // Solo se suman si hacen falta: si no había ninguna, o si el aviso dice
+    // débito/crédito y ninguna de las que había es de ese tipo.
+    if (!candidatas.length || ((leido.credito || leido.debito) && !candidatas.some(tipoCalza))) candidatas = candidatas.concat(porNombre);
+  }
   if (candidatas.length > 1 && (leido.credito || leido.debito)) {
     const porTipo = candidatas.filter((c) => (leido.credito ? c.tipo === "credito" : c.tipo !== "credito"));
     if (porTipo.length) candidatas = porTipo;
@@ -675,6 +695,70 @@ function cuentaPorNombre(texto, excluirId) {
 }
 
 // aviso: { app, titulo, texto, ms, remitente? }. Devuelve qué se hizo con él.
+// ---------- Recompensas (Sip: "Tu compra te devolvió plata") ----------
+// Van a una cuenta aparte, "RECOMPENSAS SIP", que se crea sola la primera
+// vez. Suma con cada aviso; se resta a mano (o con el aviso de pagar con
+// recompensas, cuando sepamos cómo llega).
+function cuentaRecompensas(app) {
+  const clave = normalizar(app) || "banco";
+  let c = datos().cuentas.find((x) => x.recompensasDe === clave);
+  if (c) return c;
+  const base = `RECOMPENSAS ${String(app || "").trim().toUpperCase() || "BANCO"}`;
+  let nombre = base;
+  for (let i = 2; datos().cuentas.some((x) => normalizar(x.nombre) === normalizar(nombre)); i++) nombre = `${base} ${i}`;
+  c = addCuenta({ nombre, tipo: "billetera", saldoInicial: 0 });
+  c.recompensasDe = clave;
+  c.palabras = [];
+  c.desdeMs = 0; // cuenta nueva: todo lo acumulado entra
+  save();
+  return c;
+}
+
+function anotarRecompensa(a, leido) {
+  const cuenta = cuentaRecompensas(a.app);
+  // El celular a veces repite el mismo aviso: mismo monto en 5 minutos es el mismo.
+  const igual = datos().movimientos.find(
+    (m) => m.cuentaId === cuenta.id && m.tipo === "entrada" && Math.abs(m.monto - leido.monto) < 0.005 && Math.abs(m.ms - a.ms) < 5 * 60 * 1000
+  );
+  if (igual) {
+    save();
+    return { resultado: "unido", movimientoId: igual.id };
+  }
+  const mov = agregarMovimiento({
+    cuentaId: cuenta.id,
+    tipo: "entrada",
+    monto: leido.monto,
+    descripcion: "Recompensa por compra",
+    ms: a.ms,
+    origen: "aviso",
+    app: a.app,
+    texto: `${a.titulo} ${a.texto}`.trim(),
+  });
+  return { resultado: "anotado", movimientoId: mov.id, cuenta: cuenta.nombre, recompensa: true };
+}
+
+// Cuando cambian las reglas de lectura, los avisos que quedaron en "Por
+// revisar" sin cuenta o sin saber si entró o salió se vuelven a leer: los
+// que ahora se entienden se anotan solos. (Los de correo no: les falta el
+// remitente original.)
+const VERSION_REGLAS = 2;
+function releerPorRevisar() {
+  if (datos().reglasReleidas >= VERSION_REGLAS) return 0;
+  const releer = datos().porRevisar.filter((r) => (r.motivo === "sin_cuenta" || r.motivo === "sin_tipo") && !esCorreo(r.app) && r.texto);
+  let resueltos = 0;
+  for (const r of releer) {
+    const leido = leerAviso({ app: r.app, titulo: "", texto: r.texto });
+    if (!leido || !leido.tipo || leido.ignorar) continue;
+    if (!leido.recompensa && !cuentaParaAviso({ app: r.app, titulo: "" }, leido)) continue;
+    datos().porRevisar = datos().porRevisar.filter((x) => x.id !== r.id);
+    const hecho = procesarAviso({ app: r.app, titulo: "", texto: r.texto, ms: r.ms });
+    if (hecho.resultado !== "por_revisar") resueltos++;
+  }
+  datos().reglasReleidas = VERSION_REGLAS;
+  save();
+  return resueltos;
+}
+
 function procesarAviso(aviso) {
   const ms = Number(aviso.ms) || Date.now();
   const a = { app: String(aviso.app || ""), titulo: String(aviso.titulo || ""), texto: String(aviso.texto || ""), ms, remitente: String(aviso.remitente || "") };
@@ -710,6 +794,7 @@ function procesarAviso(aviso) {
     const hecho = procesarPagoTarjeta(a, leido);
     if (hecho) return hecho;
   }
+  if (leido.recompensa) return anotarRecompensa(a, leido);
   const cuenta = cuentaParaAviso(a, leido);
   const resumen = `${a.titulo} ${a.texto}`.trim();
   if (!cuenta || !leido.tipo) {
@@ -1594,6 +1679,7 @@ function soltarGastosBorrados() {
 }
 
 function estado() {
+  releerPorRevisar();
   soltarGastosBorrados();
   const cuentas = datos().cuentas.map((c) => ({ ...c, saldo: saldoDe(c) }));
   return {
@@ -1676,6 +1762,7 @@ module.exports = {
   removeCuenta,
   ajustarSaldo,
   procesarAviso,
+  releerPorRevisar,
   editMovimiento,
   removeMovimiento,
   addMovimientoManual,

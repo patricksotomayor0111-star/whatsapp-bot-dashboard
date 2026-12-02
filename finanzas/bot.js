@@ -1758,6 +1758,7 @@ async function checkCuentasMovil(bot) {
   if (!chatId) return;
   bot.revisandoCuentas = true;
   try {
+    cuentasMovil.releerPorRevisar();
     cuentasMovil.revisarSalud();
     for (const alerta of cuentasMovil.alertasPorMandar()) {
       const enviado = await enviarMensaje(bot, chatId, { text: alerta.texto });
