@@ -2032,7 +2032,17 @@ async function startBot(userId) {
 async function procesarMensajes(bot, messages) {
   {
     for (const msg of messages) {
-      if (!msg?.message) continue;
+      if (!msg?.message) {
+        // Un mensaje que WhatsApp entregó sin poder leerse (cifrado: pasa
+        // al vincular de nuevo, hasta que el celular comparte las llaves).
+        // Antes se saltaba en silencio: ahora queda constancia.
+        if (msg?.key?.remoteJid?.endsWith("@g.us") || msg?.key?.fromMe) {
+          console.log(
+            `[${bot.userId}] Llegó un mensaje que no se pudo leer (chat ${msg?.key?.remoteJid}, tipo ${msg?.messageStubType ?? "?"} ${(msg?.messageStubParameters || []).join(" ").slice(0, 60)}).`
+          );
+        }
+        continue;
+      }
       // Dos protecciones contra responder dos veces lo mismo tras una
       // reconexión: no procesar un ID ya visto, y descartar lo que sea
       // historial viejo. NO se filtra por "type" porque los mensajes que
@@ -2072,7 +2082,13 @@ async function procesarMensajes(bot, messages) {
         );
       }
 
-      if (!esCajaChica && !esPrecios) continue;
+      if (!esCajaChica && !esPrecios) {
+        // Diagnóstico: un mensaje suyo en un grupo que no es el de la caja.
+        if (msg.key.fromMe && chatId.endsWith("@g.us") && /^\s*(menos|mas|más|\d)/i.test(extractText(msg))) {
+          console.log(`[${bot.userId}] Mensaje en un grupo que no es el de la caja (${chatId}, "${grupoActual?.name || "?"}"): no se anota.`);
+        }
+        continue;
+      }
 
       const rawText = extractText(msg).trim();
       if (esEcoDelBot(bot, rawText)) continue; // es una respuesta que mandó el propio bot
