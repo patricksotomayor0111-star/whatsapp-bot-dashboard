@@ -1760,8 +1760,8 @@ async function checkCuentasMovil(bot) {
   try {
     cuentasMovil.revisarSalud();
     for (const alerta of cuentasMovil.alertasPorMandar()) {
-      await enviarMensaje(bot, chatId, { text: alerta.texto });
-      cuentasMovil.alertaMandada(alerta.id);
+      const enviado = await enviarMensaje(bot, chatId, { text: alerta.texto });
+      cuentasMovil.alertaMandada(alerta.id, enviado?.key?.id);
     }
     const cuadre = cuentasMovil.cuadrePorMandar();
     if (cuadre) {
@@ -2106,6 +2106,15 @@ async function procesarMensajes(bot, messages) {
         respuestaCuadre = cuentasMovil.responderCuadre(rawText, contextoCitado(msg)?.stanzaId);
       } catch (err) {
         respuestaCuadre = { texto: "No pude ajustar: " + err.message };
+      }
+      // Respuesta a "¿Es gasto tuyo?" de un consumo con tarjeta (1 / 2 / 3).
+      if (!respuestaCuadre) {
+        const otraPreguntaAbierta = [...bot.preguntas.values()].some((p) => p.chatId === chatId && Date.now() - p.cuando < RESPUESTA_SUELTA_MS);
+        try {
+          respuestaCuadre = cuentasMovil.responderConsumo(rawText, contextoCitado(msg)?.stanzaId, { permitirSuelto: !otraPreguntaAbierta });
+        } catch (err) {
+          respuestaCuadre = { texto: "No pude cambiarlo: " + err.message };
+        }
       }
       if (respuestaCuadre) {
         try {

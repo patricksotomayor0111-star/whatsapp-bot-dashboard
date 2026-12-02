@@ -5358,6 +5358,7 @@ function etiquetaOrigenB(m) {
   if (m.transferencia) return m.transferencia === "pendiente" ? "↔️ entre mis cuentas (por revisar)" : "↔️ entre mis cuentas";
   const partes = [m.origen !== "aviso" ? "✍️ a mano" : m.app === "Correo" ? "📧 correo" : `📱 ${m.app || "aviso"}`];
   if (m.gastoId) partes.push("💳 gasto en caja");
+  if (m.paraCliente) partes.push("🍽️ pedido de cliente");
   return partes.join(" · ");
 }
 
@@ -5452,6 +5453,24 @@ function formMovimientoB(m) {
       }
     })
   );
+  // Consumo con tarjeta: ¿gasto suyo o pedido de un cliente?
+  const marcarMov = async (ruta, cuerpo) => {
+    if (await accionBancos(`/api/cuentas/movimientos/${encodeURIComponent(m.id)}/${ruta}`, "POST", cuerpo || {})) {
+      bancosAbierto = null;
+      pintarMovsBancos();
+      if (typeof refrescarPorMovimiento === "function") refrescarPorMovimiento();
+    }
+  };
+  if (m.gastoId && m.gastoAuto) {
+    botones.appendChild(
+      botonB("🍽️ Era de cliente (no es gasto)", "bg-amber-50 text-amber-700", () => {
+        const siempre = confirm(`Saco ${formatSoles(m.monto)} de tus gastos.\n\n¿${m.descripcion || "Ese local"} es un local donde siempre pagas pedidos de clientes?\n\nAceptar: sí, siempre (los próximos ahí no cuentan como gasto).\nCancelar: solo esta vez.`);
+        marcarMov("cliente", { siempre });
+      })
+    );
+  } else if (m.paraCliente) {
+    botones.appendChild(botonB("💳 Sí era gasto mío", "bg-white border border-slate-200 text-slate-600", () => marcarMov("gasto")));
+  }
   botones.appendChild(
     botonB("🗑️ Eliminar", "bg-rose-50 text-brand-red", async () => {
       let msg = `¿Eliminar este movimiento de ${formatSoles(Math.abs(m.monto))}?`;
@@ -5569,7 +5588,7 @@ document.getElementById("bancosLlaveNueva").addEventListener("click", async () =
 // ---------- Alertas, cuadre y respaldo ----------
 // Mientras cambia algo y no guarda, la pantalla (que se refresca cada 5 s)
 // no le pisa lo que marcó.
-const IDS_AJUSTES_BANCOS = ["bancosAlertas", "bancosAlertaCredito", "bancosAlertaMonto", "bancosAlertaDoble", "bancosAlertaMadrugada", "bancosAvisoDetenida", "bancosCuadreDias"];
+const IDS_AJUSTES_BANCOS = ["bancosAlertas", "bancosAlertaCredito", "bancosAlertaMonto", "bancosAlertaDoble", "bancosAlertaMadrugada", "bancosPreguntarConsumos", "bancosAvisoDetenida", "bancosCuadreDias"];
 let ajustesBancosSinGuardar = false;
 IDS_AJUSTES_BANCOS.forEach((id) => {
   const el = document.getElementById(id);
@@ -5589,6 +5608,20 @@ function pintarSeguridadBancos() {
   poner("bancosAlertaDoble", !!a.alertaDoble, "checked");
   poner("bancosAlertaMadrugada", !!a.alertaMadrugada, "checked");
   poner("bancosAvisoDetenida", !!a.avisoDetenida, "checked");
+  poner("bancosPreguntarConsumos", a.preguntarConsumos !== false, "checked");
+
+  const locales = document.getElementById("bancosLocales");
+  locales.innerHTML = "";
+  const lista = bancosDatos.localesCliente || [];
+  if (!lista.length) locales.appendChild(elB("span", "text-[11px] text-slate-400", "Ninguno todavía. Se agregan solos cuando respondes 3 en WhatsApp."));
+  lista.forEach((l) =>
+    locales.appendChild(
+      botonB(`${l.toUpperCase()} ✕`, "bg-white border border-slate-200 text-slate-600", () => {
+        if (!confirm(`¿Quitar ${l.toUpperCase()}? Sus consumos volverán a contar como gasto (o a preguntarte).`)) return;
+        accionBancos("/api/cuentas/locales", "POST", { lista: lista.filter((x) => x !== l) });
+      })
+    )
+  );
   poner("bancosCuadreDias", String(a.cuadreCadaDias ?? 3), "value");
 
   const cont = document.getElementById("bancosCuadres");
@@ -5620,6 +5653,7 @@ document.getElementById("bancosAjustesGuardar").addEventListener("click", async 
     alertaDoble: valor("bancosAlertaDoble").checked,
     alertaMadrugada: valor("bancosAlertaMadrugada").checked,
     avisoDetenida: valor("bancosAvisoDetenida").checked,
+    preguntarConsumos: valor("bancosPreguntarConsumos").checked,
     cuadreCadaDias: valor("bancosCuadreDias").value,
   });
   if (ok) {
@@ -5627,6 +5661,13 @@ document.getElementById("bancosAjustesGuardar").addEventListener("click", async 
     pintarSeguridadBancos();
     alert("Guardado ✅");
   }
+});
+
+document.getElementById("bancosLocalAgregar").addEventListener("click", async () => {
+  const input = document.getElementById("bancosLocalNuevo");
+  const nuevo = input.value.trim();
+  if (!nuevo) return;
+  if (await accionBancos("/api/cuentas/locales", "POST", { lista: [...(bancosDatos.localesCliente || []), nuevo] })) input.value = "";
 });
 
 document.getElementById("bancosCuadreAhora").addEventListener("click", async () => {

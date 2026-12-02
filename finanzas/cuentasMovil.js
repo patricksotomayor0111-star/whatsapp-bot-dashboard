@@ -86,6 +86,9 @@ const almacen = crearAlmacen("cuentas-movil-data.json", function (parsed) {
     cuadreForzado: Boolean(p.cuadreForzado),
     avisosSalud: p.avisosSalud && typeof p.avisosSalud === "object" ? p.avisosSalud : {},
     ultimoRespaldoMes: typeof p.ultimoRespaldoMes === "string" ? p.ultimoRespaldoMes : null,
+    // Pedidos de clientes pagados con tarjeta (no son gasto suyo).
+    localesCliente: Array.isArray(p.localesCliente) ? p.localesCliente : [],
+    preguntasConsumo: Array.isArray(p.preguntasConsumo) ? p.preguntasConsumo : [],
   };
 });
 const datos = almacen.datos;
@@ -658,10 +661,17 @@ function procesarAviso(aviso) {
     return { resultado: "transferencia", movimientoId: mov.id };
   }
 
-  // Consumo con tarjeta (no Yape/Plin a una persona): también es gasto.
+  // Consumo con tarjeta (no Yape/Plin a una persona): también es gasto,
+  // salvo en un local donde paga los pedidos de sus clientes (esa plata se
+  // la devuelve el cliente). En otro local se le pregunta.
   if (leido.tipo === "salida" && leido.esConsumo && cuenta.tipo !== "billetera") {
-    anotarGasto(mov, cuenta, `💳 ${descripcion}`);
-    revisarConsumo(mov, cuenta);
+    if (esLocalDeCliente(descripcion)) {
+      mov.paraCliente = true;
+      revisarConsumo(mov, cuenta, { cliente: true });
+    } else {
+      anotarGasto(mov, cuenta, `💳 ${descripcion}`);
+      revisarConsumo(mov, cuenta, { preguntar: mov.gastoAuto === true });
+    }
   }
   save();
   return { resultado: "anotado", movimientoId: mov.id, cuenta: cuenta.nombre };
@@ -842,6 +852,7 @@ const AJUSTES_BASE = {
   alertaMadrugada: true,
   avisoDetenida: true,
   cuadreCadaDias: 3,
+  preguntarConsumos: true,
 };
 const HORA_CUADRE = 20; // 8 pm
 const HORAS_SIN_APP = 24;
@@ -866,7 +877,7 @@ function getAjustes() {
 
 function setAjustes(cambios = {}) {
   const a = getAjustes();
-  for (const k of ["alertas", "alertaCredito", "alertaDoble", "alertaMadrugada", "avisoDetenida"]) {
+  for (const k of ["alertas", "alertaCredito", "alertaDoble", "alertaMadrugada", "avisoDetenida", "preguntarConsumos"]) {
     if (cambios[k] !== undefined) a[k] = Boolean(cambios[k]);
   }
   if (cambios.alertaMonto !== undefined) {
@@ -901,18 +912,120 @@ function alertasPorMandar() {
   return vivas.slice();
 }
 
-function alertaMandada(id) {
+function alertaMandada(id, mensajeId) {
+  const alerta = datos().alertasPendientes.find((a) => a.id === id);
   datos().alertasPendientes = datos().alertasPendientes.filter((a) => a.id !== id);
+  // Si preguntaba "¿es gasto tuyo?", se recuerda a qué consumo, para la respuesta.
+  if (alerta && alerta.movimientoId && mensajeId) {
+    const lista = datos().preguntasConsumo;
+    lista.push({ mensajeId, movimientoId: alerta.movimientoId, ms: Date.now() });
+    if (lista.length > 50) lista.splice(0, lista.length - 50);
+  }
   save();
 }
 
-// Un consumo con tarjeta recién anotado: ¿hay que avisar?
-function revisarConsumo(mov, cuenta) {
+// ---------- Pedidos de clientes pagados con tarjeta ----------
+// Paga con su tarjeta el pedido del cliente (S/ 52 en el restaurante) y el
+// cliente le devuelve eso más el delivery en efectivo: no es gasto suyo.
+// La deuda de la tarjeta (o la salida del débito) sí queda: es real.
+function esLocalDeCliente(descripcion) {
+  const n = limpiarNombre(descripcion);
+  return Boolean(n) && datos().localesCliente.some((l) => n.includes(l) || l.includes(n));
+}
+
+function setLocalesCliente(lista) {
+  const limpios = (Array.isArray(lista) ? lista : String(lista || "").split(","))
+    .map((x) => limpiarNombre(x))
+    .filter((x) => x.length >= 3);
+  datos().localesCliente = [...new Set(limpios)];
+  save();
+  return datos().localesCliente;
+}
+
+/** Ese consumo era un pedido de cliente: se saca el gasto que anotó MORA. */
+function marcarParaCliente(id, { siempre = false } = {}) {
+  soltarGastosBorrados();
+  const mov = getMovimiento(id);
+  if (!mov) throw new Error("Ese consumo ya no está.");
+  if (mov.gastoId && !mov.gastoAuto) {
+    throw new Error("Ese gasto lo escribiste tú en el grupo: si no era gasto, bórralo con \"borra\" citándolo, o desde Movimientos.");
+  }
+  if (mov.gastoId) caja().removeMovimientoPorId(mov.gastoId);
+  delete mov.gastoId;
+  delete mov.gastoAuto;
+  mov.paraCliente = true;
+  if (siempre && mov.descripcion) {
+    const local = limpiarNombre(mov.descripcion);
+    if (local.length >= 3 && !datos().localesCliente.includes(local)) datos().localesCliente.push(local);
+  }
+  save();
+  return mov;
+}
+
+/** Al revés: sí era gasto suyo. */
+function marcarGastoPropio(id) {
+  const mov = getMovimiento(id);
+  if (!mov) throw new Error("Ese consumo ya no está.");
+  const cuenta = getCuenta(mov.cuentaId);
+  if (!cuenta) throw new Error("Esa cuenta ya no está.");
+  delete mov.paraCliente;
+  if (!mov.gastoId) anotarGasto(mov, cuenta, `💳 ${mov.descripcion}`);
+  mov.consumoConfirmado = true;
+  save();
+  return mov;
+}
+
+/**
+ * Respuesta a "¿Es gasto tuyo?": 1 / "mio", 2 / "cliente", 3 (cliente, y
+ * ese local siempre). Citando la pregunta; sin citar solo si hay una sola
+ * esperando (de las últimas 2 horas) y el bot no tiene otra pregunta abierta.
+ */
+function responderConsumo(texto, citadoId, { permitirSuelto = false } = {}) {
+  const n = normalizar(texto).trim().replace(/[.!]+$/, "");
+  const opcion = /^[123]$/.test(n)
+    ? Number(n)
+    : /^(mio|es mio|mio nomas|gasto mio)$/.test(n)
+      ? 1
+      : /^(cliente|de cliente|del cliente|pedido|pedido de cliente|era de cliente)$/.test(n)
+        ? 2
+        : null;
+  if (!opcion) return null;
+  const lista = datos().preguntasConsumo;
+  let p = citadoId ? lista.find((x) => x.mensajeId === citadoId) : null;
+  if (!p) {
+    if (citadoId || !permitirSuelto) return null;
+    const abiertas = lista.filter((x) => !x.respondida && Date.now() - x.ms < 2 * 3600 * 1000);
+    if (abiertas.length !== 1) return null;
+    p = abiertas[0];
+  }
+  p.respondida = true;
+  save();
+  const mov = getMovimiento(p.movimientoId);
+  if (!mov) return { texto: "Ese consumo ya no está en Mis cuentas." };
+  if (opcion === 1) {
+    marcarGastoPropio(mov.id);
+    return { texto: `✅ Queda como gasto tuyo: ${fmtSoles(mov.monto)} en ${mov.descripcion}.` };
+  }
+  try {
+    marcarParaCliente(mov.id, { siempre: opcion === 3 });
+  } catch (err) {
+    return { texto: err.message };
+  }
+  const cuenta = getCuenta(mov.cuentaId);
+  const deuda = cuenta && cuenta.tipo === "credito" ? ` Igual debes ${fmtSoles(saldoDe(cuenta))} en tu ${cuenta.nombre}: la plata que te dio el cliente es para pagarla.` : "";
+  const siempre = opcion === 3 ? `\nDesde ahora, lo de ${mov.descripcion} nunca cuenta como gasto (lo cambias en Mis cuentas → Alertas y cuadre).` : "";
+  return { texto: `✅ Listo: saqué ${fmtSoles(mov.monto)} de tus gastos (pedido de cliente).${deuda}${siempre}` };
+}
+
+// Un consumo con tarjeta recién anotado: ¿hay que avisar o preguntar?
+function revisarConsumo(mov, cuenta, { preguntar = false, cliente = false } = {}) {
   const a = getAjustes();
-  if (!a.alertas) return;
   // Avisos viejos (la app o el Gmail se pusieron al día): no se alerta.
   if (Date.now() - mov.ms > 6 * 3600 * 1000) return;
   const motivos = [];
+  if (!a.alertas) {
+    // Sin alertas, igual se pregunta si es gasto suyo.
+  } else {
   if (a.alertaCredito && cuenta.tipo === "credito") motivos.push(`💳 Es con tu tarjeta de crédito: ahora debes ${fmtSoles(saldoDe(cuenta))}.`);
   if (a.alertaMonto > 0 && mov.monto >= a.alertaMonto) motivos.push(`💰 Es de ${fmtSoles(a.alertaMonto)} o más.`);
   if (a.alertaDoble) {
@@ -922,11 +1035,25 @@ function revisarConsumo(mov, cuenta) {
     if (otro) motivos.push(`⚠️ A las ${otro.hora} hubo otro cobro igual: ¿te cobraron dos veces?`);
   }
   if (a.alertaMadrugada && horaPeruDe(mov.ms) < 5) motivos.push("🌙 Fue de madrugada.");
-  if (!motivos.length) return;
+  }
+  const pregunta = preguntar && a.preguntarConsumos;
+  if (!motivos.length && !pregunta) return;
   const donde = mov.descripcion ? ` en ${mov.descripcion}` : "";
-  encolarAlerta(
-    [`🔔 Consumo con tu ${cuenta.nombre}: ${fmtSoles(mov.monto)}${donde} (${ddmmDe(mov.ms)} ${mov.hora}).`, ...motivos, "Si no fuiste tú, llama a tu banco ya."].join("\n")
-  );
+  const lineas = [`${motivos.length ? "🔔" : "💳"} Consumo con tu ${cuenta.nombre}: ${fmtSoles(mov.monto)}${donde} (${ddmmDe(mov.ms)} ${mov.hora}).`, ...motivos];
+  if (motivos.length) lineas.push("Si no fuiste tú, llama a tu banco ya.");
+  if (cliente && motivos.length) lineas.push("🍽️ Lo tomé como pedido de cliente (no es gasto tuyo).");
+  if (pregunta) {
+    lineas.push(
+      "",
+      "¿Es gasto tuyo? Responde citando este mensaje:",
+      "1 = sí, es mío",
+      "2 = no, era pedido de un cliente",
+      `3 = pedido de cliente, y ${mov.descripcion || "ese local"} siempre`
+    );
+  }
+  const lista = datos().alertasPendientes;
+  lista.push({ id: nuevoId("al"), ms: Date.now(), texto: lineas.join("\n"), ...(pregunta ? { movimientoId: mov.id } : {}) });
+  if (lista.length > 30) lista.splice(0, lista.length - 30);
 }
 
 function textoHoras(h) {
@@ -1128,7 +1255,8 @@ async function armarExcel() {
       cuenta: nombreCuenta(m.cuentaId),
       tipo: m.tipo === "entrada" ? "Entró" : m.tipo === "salida" ? "Salió" : "Ajuste",
       monto: m.tipo === "salida" ? -m.monto : m.monto,
-      descripcion: (m.descripcion || "") + (m.transferencia ? " (entre mis cuentas)" : "") + (m.gastoId ? " (gasto en caja)" : ""),
+      descripcion:
+        (m.descripcion || "") + (m.transferencia ? " (entre mis cuentas)" : "") + (m.gastoId ? " (gasto en caja)" : "") + (m.paraCliente ? " (pedido de cliente)" : ""),
       origen: m.origen === "aviso" ? (m.app === "Correo" ? "Correo" : `Celular: ${m.app || "?"}`) : m.origen === "ajuste" ? "Ajuste" : "A mano",
     });
   }
@@ -1224,6 +1352,7 @@ function estado() {
     ultimoAviso: datos().ultimoAviso,
     ultimoCorreo: datos().ultimoCorreo,
     ajustes: getAjustes(),
+    localesCliente: datos().localesCliente,
     cuadres: datos().cuadres.slice(-20).reverse(),
     remitentes: {
       banco: REMITENTES_BANCO.map(([dominio, nombre]) => ({ dominio, nombre })),
@@ -1296,6 +1425,10 @@ module.exports = {
   recortarCorreo,
   getAjustes,
   setAjustes,
+  setLocalesCliente,
+  marcarParaCliente,
+  marcarGastoPropio,
+  responderConsumo,
   alertasPorMandar,
   alertaMandada,
   revisarSalud,
