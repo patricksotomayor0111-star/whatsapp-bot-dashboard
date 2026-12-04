@@ -1500,6 +1500,60 @@ function programarReconexion(motivo) {
   }, espera);
 }
 
+// ---------- Lo pendiente que WhatsApp entrega al conectar ----------
+// Al conectar, WhatsApp manda lo pendiente en tandas de 100 y no manda NADA
+// más (ni los mensajes nuevos) hasta que cada cosa de la tanda esté
+// confirmada. Desde fines de noviembre de 2026 los estados (historias)
+// llegan como <status>, que esta versión de Baileys no conoce y nunca
+// confirma: la fila quedaba trabada, cada ~50 min WhatsApp cortaba la
+// conexión y el bot no veía los mensajes de los grupos. Acá se confirman
+// esos estados y, si la fila se queda quieta sin terminar, se pide la
+// tanda siguiente. (Lo mismo que en MORA.)
+const PAUSA_TANDA_MS = 4000;
+function atenderPendientesDeWhatsApp(sock) {
+  const ws = sock.ws;
+  if (!ws?.on || typeof sock.sendNode !== "function") return;
+  let terminado = false;
+  let ultimo = 0;
+  let recibidos = 0;
+  let tandasPedidas = 0;
+  const marcar = (node) => {
+    if (node?.attrs?.offline === undefined) return;
+    ultimo = Date.now();
+    recibidos += 1;
+  };
+  for (const tipo of ["CB:message", "CB:receipt", "CB:notification", "CB:call", "CB:status"]) ws.on(tipo, marcar);
+
+  ws.on("CB:status", (node) => {
+    const a = node?.attrs || {};
+    if (!a.id || !a.from) return;
+    const attrs = { id: a.id, to: a.from, class: "status" };
+    if (a.participant) attrs.participant = a.participant;
+    if (a.type) attrs.type = a.type;
+    sock.sendNode({ tag: "ack", attrs }).catch(() => {});
+  });
+
+  ws.on("CB:ib,,offline", () => {
+    if (terminado) return;
+    terminado = true;
+    console.log(`WhatsApp terminó de entregar lo pendiente (${recibidos} cosas, ${tandasPedidas} tandas extra).`);
+  });
+
+  const reloj = setInterval(() => {
+    if (terminado || sock !== currentSock) return clearInterval(reloj);
+    if (!ultimo || Date.now() - ultimo < PAUSA_TANDA_MS) return;
+    ultimo = 0;
+    tandasPedidas += 1;
+    if (tandasPedidas === 1 || tandasPedidas % 10 === 0) {
+      console.log(`Pidiendo a WhatsApp más pendientes (tanda ${tandasPedidas + 1}, van ${recibidos}).`);
+    }
+    sock
+      .sendNode({ tag: "ib", attrs: {}, content: [{ tag: "offline_batch", attrs: { count: "100" } }] })
+      .catch(() => {});
+  }, 1000);
+  reloj.unref?.();
+}
+
 async function startBot() {
   // Mientras conecta, el panel ya muestra la última lista de grupos.
   usarGruposGuardados();
@@ -1513,6 +1567,7 @@ async function startBot() {
   });
 
   currentSock = sock;
+  atenderPendientesDeWhatsApp(sock);
 
   sock.ev.on("creds.update", saveCreds);
 
