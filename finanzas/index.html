@@ -1188,6 +1188,49 @@
           <div id="bancosMovs" class="space-y-1.5 mt-2"></div>
         </section>
         <section class="card bg-white border border-slate-100 py-3">
+          <p class="eyebrow text-slate-600"><i class="fa-solid fa-shield-halved"></i> ALERTAS Y CUADRE</p>
+          <p class="text-xs text-slate-500 mt-1">Te escribo por WhatsApp (en tu chat de MORA) cuando pase algo raro con tus tarjetas, y cada tantos días te mando tus saldos para que confirmes que cuadran.</p>
+          <div class="space-y-2 mt-3 text-sm text-slate-700">
+            <label class="flex items-start gap-2"><input id="bancosAlertas" type="checkbox" class="mt-1" /><span><b>Avisarme de consumos con tarjeta</b> cuando:</span></label>
+            <div class="pl-6 space-y-1.5">
+              <label class="flex items-start gap-2"><input id="bancosAlertaCredito" type="checkbox" class="mt-1" /><span>es con tarjeta de crédito</span></label>
+              <label class="flex items-center gap-2 flex-wrap"><span>es de S/</span><input id="bancosAlertaMonto" type="number" step="1" inputmode="decimal" class="w-24 bg-white rounded-lg px-2 py-1 border border-slate-200" /><span>o más</span></label>
+              <label class="flex items-start gap-2"><input id="bancosAlertaDoble" type="checkbox" class="mt-1" /><span>parece un doble cobro (mismo monto, minutos después)</span></label>
+              <label class="flex items-start gap-2"><input id="bancosAlertaMadrugada" type="checkbox" class="mt-1" /><span>es de madrugada (12 a 5 am)</span></label>
+            </div>
+            <label class="flex items-start gap-2"><input id="bancosReglaAnotar" type="checkbox" class="mt-1" /><span><b>Lo que no anoto en el grupo es pedido de cliente</b> (no es gasto mío). Lo que anoto sí es gasto mío.</span></label>
+            <div class="pl-6 space-y-1.5">
+              <label class="flex items-center gap-2 flex-wrap"><span>Juntar lo que anoto con el cobro del banco si la diferencia es de hasta S/</span><input id="bancosMargenUnion" type="number" step="0.5" inputmode="decimal" class="w-20 bg-white rounded-lg px-2 py-1 border border-slate-200" /></label>
+              <label class="flex items-center gap-2 flex-wrap"><span>Mandarme la lista de lo no anotado a las</span>
+                <select id="bancosHoraResumen" class="bg-white rounded-lg px-2 py-1 border border-slate-200"></select></label>
+            </div>
+            <label class="flex items-start gap-2"><input id="bancosAvisoDetenida" type="checkbox" class="mt-1" /><span>Avisarme si la app del celular (24 h) o el Gmail (48 h) dejan de mandar</span></label>
+            <label class="flex items-center gap-2 flex-wrap"><span><b>Cuadre de saldos</b> por WhatsApp</span>
+              <select id="bancosCuadreDias" class="bg-white rounded-lg px-2 py-1 border border-slate-200">
+                <option value="0">nunca</option><option value="1">cada día</option><option value="2">cada 2 días</option><option value="3">cada 3 días</option><option value="5">cada 5 días</option><option value="7">cada semana</option>
+              </select><span>a las 8 pm</span></label>
+          </div>
+          <div class="flex gap-2 flex-wrap mt-3">
+            <button id="bancosAjustesGuardar" class="rounded-lg px-3 py-1.5 text-xs font-semibold bg-brand-green text-white active:scale-95">Guardar</button>
+            <button id="bancosCuadreAhora" class="rounded-lg px-3 py-1.5 text-xs font-semibold bg-slate-800 text-white active:scale-95">Mandarme el cuadre ahora</button>
+          </div>
+          <p class="text-xs font-semibold text-slate-600 mt-4">🍽️ Locales donde pagas pedidos de clientes</p>
+          <p class="text-[11px] text-slate-400">Los consumos con tarjeta ahí nunca cuentan como gasto tuyo (el cliente te devuelve la plata). La deuda de la tarjeta sí queda.</p>
+          <div id="bancosLocales" class="flex gap-1.5 flex-wrap mt-1"></div>
+          <div class="flex gap-2 mt-1.5">
+            <input id="bancosLocalNuevo" type="text" placeholder="Ej: Pollería El Rey" class="flex-1 min-w-0 bg-white rounded-lg px-2.5 py-1.5 text-sm border border-slate-200" />
+            <button id="bancosLocalAgregar" class="shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold bg-brand-green text-white">＋ Agregar</button>
+          </div>
+          <p class="text-xs text-slate-500 mt-3">Al cuadre le respondes <b>citándolo</b>: <b>ok</b> si todo cuadra, o el saldo real de la que no cuadre (<b>interbank 150</b>). Queda acá:</p>
+          <div id="bancosCuadres" class="space-y-1.5 mt-2"></div>
+          <p class="text-xs font-semibold text-slate-600 mt-4">Respaldo en Excel</p>
+          <p class="text-[11px] text-slate-400">El 1 de cada mes te llega por WhatsApp. También lo puedes sacar ahora:</p>
+          <div class="flex gap-2 flex-wrap mt-2">
+            <a href="/api/cuentas/respaldo.xlsx" class="rounded-lg px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 text-slate-700 active:scale-95"><i class="fa-solid fa-file-excel"></i> Descargar Excel</a>
+            <button id="bancosRespaldoWhatsapp" class="rounded-lg px-3 py-1.5 text-xs font-semibold bg-white border border-slate-200 text-slate-700 active:scale-95"><i class="fa-brands fa-whatsapp"></i> Mandármelo por WhatsApp</button>
+          </div>
+        </section>
+        <section class="card bg-white border border-slate-100 py-3">
           <p class="eyebrow text-slate-600"><i class="fa-solid fa-mobile-screen"></i> APP DEL CELULAR</p>
           <p id="bancosApp" class="text-xs text-slate-500 mt-1"></p>
           <div class="grid grid-cols-1 gap-2 mt-2">

@@ -27,6 +27,10 @@ correrComo("prueba", () => {
   let t = Date.now();
   const aviso = (app, titulo, texto) => cuentas.procesarAviso({ app, titulo, texto, ms: (t += 1000) });
 
+  // (Acá se prueba la regla de antes: todo consumo con tarjeta es gasto. La
+  // de "lo que no anoto es pedido de cliente" está en anotar.prueba.js.)
+  cuentas.setAjustes({ reglaAnotar: false });
+
   // ---------- Arranca con los saldos que pone él ----------
   cuentas.addCuenta({ nombre: "Yape", tipo: "billetera", saldoInicial: 100 });
   cuentas.addCuenta({ nombre: "Interbank", tipo: "debito", saldoInicial: 50, palabras: ["interbank", "plin"] });
@@ -148,7 +152,7 @@ correrComo("prueba", () => {
   const texto = cuentas.textoSaldos();
   ok(/🏦 Tus cuentas: Yape S\/ 100/.test(texto) && /💳 Sip crédito: debes S\/ 0/.test(texto), "el cierre trae los saldos");
   const token = cuentas.getToken();
-  ok(cuentas.tokenValido(token) && !cuentas.tokenValido("x" + token.slice(1)), "la llave de la app se valida");
+  ok(cuentas.tokenValido(token) && !cuentas.tokenValido((token[0] === "x" ? "y" : "x") + token.slice(1)), "la llave de la app se valida");
 });
 
 fs.rmSync(CARPETA, { recursive: true, force: true });

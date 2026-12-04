@@ -5055,6 +5055,7 @@ async function renderBancos() {
   pintarMovsBancos();
   pintarAppBancos();
   pintarCorreoBancos();
+  pintarSeguridadBancos();
 }
 
 function pintarTotalesBancos() {
@@ -5096,7 +5097,26 @@ function pintarRevisarBancos() {
     arriba.appendChild(elB("span", "shrink-0 text-sm font-bold text-slate-800", signo + formatSoles(item.monto)));
     fila.appendChild(arriba);
 
-    if (item.motivo === "transferencia") {
+    if (item.motivo === "repetido") {
+      const cuenta = bancosDatos.cuentas.find((c) => c.id === item.cuentaId);
+      fila.appendChild(
+        elB(
+          "p",
+          "text-xs font-semibold text-amber-700",
+          `Llegó otra vez el mismo aviso de ${item.app}: ${formatSoles(item.monto)} en ${item.descripcion || "?"}${cuenta ? ` (${cuenta.nombre})` : ""}. ¿Fue otra compra igual, o es el mismo aviso repetido? Mira tu app del banco.`
+        )
+      );
+      const botones = elB("div", "flex gap-2 flex-wrap");
+      botones.appendChild(
+        botonB("Fue otra compra", "bg-brand-green text-white", () => accionBancos(`/api/cuentas/revisar/${encodeURIComponent(item.id)}`, "POST", { accion: "otra" }))
+      );
+      botones.appendChild(
+        botonB("Es el mismo (no contar)", "bg-white border border-slate-200 text-slate-600", () =>
+          accionBancos(`/api/cuentas/revisar/${encodeURIComponent(item.id)}`, "POST", { accion: "ignorar" })
+        )
+      );
+      fila.appendChild(botones);
+    } else if (item.motivo === "transferencia") {
       const pregunta = item.tipo === "entrada" ? "Pasó entre tus cuentas: ¿de qué cuenta tuya salió?" : "Pasó entre tus cuentas: ¿a qué cuenta tuya fue?";
       fila.appendChild(elB("p", "text-xs font-semibold text-amber-700", pregunta));
       const otras = cuentas.filter((c) => !item.movimientoId || c.id !== (bancosDatos.movimientos.find((m) => m.id === item.movimientoId) || {}).cuentaId);
@@ -5357,6 +5377,8 @@ function etiquetaOrigenB(m) {
   if (m.transferencia) return m.transferencia === "pendiente" ? "↔️ entre mis cuentas (por revisar)" : "↔️ entre mis cuentas";
   const partes = [m.origen !== "aviso" ? "✍️ a mano" : m.app === "Correo" ? "📧 correo" : `📱 ${m.app || "aviso"}`];
   if (m.gastoId) partes.push("💳 gasto en caja");
+  if (m.paraCliente) partes.push(m.porConfirmar ? "🍽️ no lo anotaste: pedido de cliente" : "🍽️ pedido de cliente");
+  if (m.unidoConDiferencia) partes.push(`anotaste ${m.unidoConDiferencia > 0 ? "+" : "−"}${formatSoles(Math.abs(m.unidoConDiferencia))}`);
   return partes.join(" · ");
 }
 
@@ -5451,6 +5473,24 @@ function formMovimientoB(m) {
       }
     })
   );
+  // Consumo con tarjeta: ¿gasto suyo o pedido de un cliente?
+  const marcarMov = async (ruta, cuerpo) => {
+    if (await accionBancos(`/api/cuentas/movimientos/${encodeURIComponent(m.id)}/${ruta}`, "POST", cuerpo || {})) {
+      bancosAbierto = null;
+      pintarMovsBancos();
+      if (typeof refrescarPorMovimiento === "function") refrescarPorMovimiento();
+    }
+  };
+  if (m.gastoId && m.gastoAuto) {
+    botones.appendChild(
+      botonB("🍽️ Era de cliente (no es gasto)", "bg-amber-50 text-amber-700", () => {
+        const siempre = confirm(`Saco ${formatSoles(m.monto)} de tus gastos.\n\n¿${m.descripcion || "Ese local"} es un local donde siempre pagas pedidos de clientes?\n\nAceptar: sí, siempre (los próximos ahí no cuentan como gasto).\nCancelar: solo esta vez.`);
+        marcarMov("cliente", { siempre });
+      })
+    );
+  } else if (m.paraCliente) {
+    botones.appendChild(botonB("💳 Sí era gasto mío", "bg-white border border-slate-200 text-slate-600", () => marcarMov("gasto")));
+  }
   botones.appendChild(
     botonB("🗑️ Eliminar", "bg-rose-50 text-brand-red", async () => {
       let msg = `¿Eliminar este movimiento de ${formatSoles(Math.abs(m.monto))}?`;
@@ -5498,7 +5538,20 @@ document.getElementById("bancosAddMovBtn").addEventListener("click", () => {
   g2.appendChild(campoB("Fecha", fecha));
   f.appendChild(g2);
   f.appendChild(campoB("Descripción", desc));
-  f.appendChild(elB("p", "text-[11px] text-slate-400", "Solo mueve el saldo de la cuenta (no es ganancia ni gasto). Úsalo para lo que no avisó el celular."));
+  const compra = elB("label", "flex items-start gap-2 text-xs text-slate-600");
+  const chkCompra = inputB("checkbox");
+  chkCompra.checked = true;
+  compra.appendChild(chkCompra);
+  compra.appendChild(elB("span", null, "Es una compra con tarjeta (gasto mío si la anoto en el grupo; si no, pedido de cliente)"));
+  f.appendChild(compra);
+  const mostrarCompra = () => {
+    const c = bancosDatos.cuentas.find((x) => x.id === cuenta.value);
+    compra.classList.toggle("hidden", !(tipo.value === "salida" && c && c.tipo !== "billetera"));
+  };
+  cuenta.addEventListener("change", mostrarCompra);
+  tipo.addEventListener("change", mostrarCompra);
+  mostrarCompra();
+  f.appendChild(elB("p", "text-[11px] text-slate-400", "Úsalo para lo que no avisó el celular ni el correo. Si no es una compra, solo mueve el saldo (no es ganancia ni gasto)."));
   const botones = elB("div", "flex gap-2");
   const cerrar = () => {
     cont.classList.add("hidden");
@@ -5512,6 +5565,7 @@ document.getElementById("bancosAddMovBtn").addEventListener("click", () => {
         monto: Number(String(monto.value).replace(",", ".")),
         descripcion: desc.value,
         fecha: fecha.value || undefined,
+        esConsumo: !compra.classList.contains("hidden") && chkCompra.checked,
       });
       if (ok) cerrar();
     })
@@ -5563,6 +5617,118 @@ document.getElementById("bancosNombreBtn").addEventListener("click", async () =>
 document.getElementById("bancosLlaveNueva").addEventListener("click", async () => {
   if (!confirm("¿Cambiar la llave?\n\nLa app del celular deja de mandar avisos hasta que la vuelvas a vincular (botón 2).")) return;
   await accionBancos("/api/cuentas/llave-nueva", "POST");
+});
+
+// ---------- Alertas, cuadre y respaldo ----------
+// Mientras cambia algo y no guarda, la pantalla (que se refresca cada 5 s)
+// no le pisa lo que marcó.
+const IDS_AJUSTES_BANCOS = ["bancosAlertas", "bancosAlertaCredito", "bancosAlertaMonto", "bancosAlertaDoble", "bancosAlertaMadrugada", "bancosReglaAnotar", "bancosMargenUnion", "bancosHoraResumen", "bancosAvisoDetenida", "bancosCuadreDias"];
+(function llenarHorasResumen() {
+  const sel = document.getElementById("bancosHoraResumen");
+  for (let h = 0; h < 24; h++) {
+    const o = document.createElement("option");
+    o.value = String(h);
+    const doce = h % 12 === 0 ? 12 : h % 12;
+    o.textContent = `${doce} ${h < 12 ? "am" : "pm"}${h === 3 ? " (con el cierre)" : ""}`;
+    sel.appendChild(o);
+  }
+})();
+let ajustesBancosSinGuardar = false;
+IDS_AJUSTES_BANCOS.forEach((id) => {
+  const el = document.getElementById(id);
+  el.addEventListener("change", () => (ajustesBancosSinGuardar = true));
+  el.addEventListener("input", () => (ajustesBancosSinGuardar = true));
+});
+
+function pintarSeguridadBancos() {
+  const a = bancosDatos.ajustes || {};
+  const poner = (id, valor, prop) => {
+    const el = document.getElementById(id);
+    if (el && !ajustesBancosSinGuardar) el[prop] = valor;
+  };
+  poner("bancosAlertas", !!a.alertas, "checked");
+  poner("bancosAlertaCredito", !!a.alertaCredito, "checked");
+  poner("bancosAlertaMonto", a.alertaMonto ?? 100, "value");
+  poner("bancosAlertaDoble", !!a.alertaDoble, "checked");
+  poner("bancosAlertaMadrugada", !!a.alertaMadrugada, "checked");
+  poner("bancosAvisoDetenida", !!a.avisoDetenida, "checked");
+  poner("bancosReglaAnotar", a.reglaAnotar !== false, "checked");
+  poner("bancosMargenUnion", a.margenUnion ?? 5, "value");
+  poner("bancosHoraResumen", String(a.horaResumen ?? 3), "value");
+
+  const locales = document.getElementById("bancosLocales");
+  locales.innerHTML = "";
+  const lista = bancosDatos.localesCliente || [];
+  if (!lista.length) locales.appendChild(elB("span", "text-[11px] text-slate-400", "Ninguno todavía. Se agregan solos cuando respondes 3 en WhatsApp."));
+  lista.forEach((l) =>
+    locales.appendChild(
+      botonB(`${l.toUpperCase()} ✕`, "bg-white border border-slate-200 text-slate-600", () => {
+        if (!confirm(`¿Quitar ${l.toUpperCase()}? Sus consumos volverán a contar como gasto (o a preguntarte).`)) return;
+        accionBancos("/api/cuentas/locales", "POST", { lista: lista.filter((x) => x !== l) });
+      })
+    )
+  );
+  poner("bancosCuadreDias", String(a.cuadreCadaDias ?? 3), "value");
+
+  const cont = document.getElementById("bancosCuadres");
+  cont.innerHTML = "";
+  const cuadres = bancosDatos.cuadres || [];
+  if (!cuadres.length) {
+    cont.appendChild(elB("p", "text-[11px] text-slate-400", "Todavía no hay cuadres."));
+    return;
+  }
+  cuadres.forEach((c) => {
+    const fila = elB("div", "bg-slate-50 rounded-lg px-2.5 py-1.5");
+    const cuando = new Date(c.ms).toLocaleString("es-PE", { timeZone: "America/Lima", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+    const estado = c.estado === "ok" ? "✅ Cuadró" : c.estado === "ajustado" ? "⚖️ Se ajustó" : "⏳ Sin respuesta";
+    fila.appendChild(elB("p", "text-xs font-semibold text-slate-700", `${cuando} · ${estado}`));
+    (c.ajustes || []).forEach((x) => {
+      const signo = x.diferencia >= 0 ? "+" : "−";
+      fila.appendChild(elB("p", "text-[11px] text-slate-500", `${x.nombre}: ${formatSoles(x.antes)} → ${formatSoles(x.real)} (${signo}${formatSoles(Math.abs(x.diferencia))})`));
+    });
+    cont.appendChild(fila);
+  });
+}
+
+document.getElementById("bancosAjustesGuardar").addEventListener("click", async () => {
+  const valor = (id) => document.getElementById(id);
+  const ok = await accionBancos("/api/cuentas/ajustes", "POST", {
+    alertas: valor("bancosAlertas").checked,
+    alertaCredito: valor("bancosAlertaCredito").checked,
+    alertaMonto: valor("bancosAlertaMonto").value || 0,
+    alertaDoble: valor("bancosAlertaDoble").checked,
+    alertaMadrugada: valor("bancosAlertaMadrugada").checked,
+    avisoDetenida: valor("bancosAvisoDetenida").checked,
+    reglaAnotar: valor("bancosReglaAnotar").checked,
+    margenUnion: valor("bancosMargenUnion").value || 0,
+    horaResumen: valor("bancosHoraResumen").value,
+    cuadreCadaDias: valor("bancosCuadreDias").value,
+  });
+  if (ok) {
+    ajustesBancosSinGuardar = false;
+    pintarSeguridadBancos();
+    alert("Guardado ✅");
+  }
+});
+
+document.getElementById("bancosLocalAgregar").addEventListener("click", async () => {
+  const input = document.getElementById("bancosLocalNuevo");
+  const nuevo = input.value.trim();
+  if (!nuevo) return;
+  if (await accionBancos("/api/cuentas/locales", "POST", { lista: [...(bancosDatos.localesCliente || []), nuevo] })) input.value = "";
+});
+
+document.getElementById("bancosCuadreAhora").addEventListener("click", async () => {
+  if (await accionBancos("/api/cuentas/cuadre-ahora", "POST")) alert("Listo: en un momento te llega el cuadre por WhatsApp.");
+});
+
+document.getElementById("bancosRespaldoWhatsapp").addEventListener("click", async () => {
+  try {
+    await pedirBancos("/api/cuentas/respaldo-whatsapp", "POST", {});
+    alert("Listo: te mandé el Excel por WhatsApp ✅");
+  } catch (err) {
+    alert(err.message);
+  }
 });
 
 // ---------- Correos de los bancos (script de Gmail) ----------
@@ -5648,15 +5814,15 @@ document.getElementById("closeBancos").addEventListener("click", () => {
   bancosOverlay.classList.remove("flex");
 });
 
-// Mientras está abierta, lo que llega del celular aparece solo (sin pisar
-// lo que estás escribiendo).
+// Mientras está abierta, lo que llega del celular aparece solo, cada 5
+// segundos (sin pisar lo que estás escribiendo).
 setInterval(() => {
   if (bancosOverlay.classList.contains("hidden") || document.hidden) return;
   if (bancosOverlay.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)) return;
   if (bancosAbierto || !document.getElementById("bancosNuevaForm").classList.contains("hidden") || !document.getElementById("bancosAddMovForm").classList.contains("hidden")) return;
   if (bancosOverlay.querySelector("#bancosLista .bg-slate-50")) return; // editando una cuenta
   renderBancos();
-}, 20000);
+}, 5000);
 
 // ---------- Precios de productos ----------
 const priceImportInput = document.getElementById("priceImportInput");

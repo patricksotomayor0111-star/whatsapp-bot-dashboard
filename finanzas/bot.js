@@ -1744,9 +1744,62 @@ setInterval(() => {
       checkCashboxSchedule(bot).catch((err) => console.error(`[${bot.userId}] checkCashboxSchedule:`, err.message));
       checkMorningSchedule(bot).catch((err) => console.error(`[${bot.userId}] checkMorningSchedule:`, err.message));
       checkNightSchedule(bot).catch((err) => console.error(`[${bot.userId}] checkNightSchedule:`, err.message));
+      checkCuentasMovil(bot).catch((err) => console.error(`[${bot.userId}] checkCuentasMovil:`, err.message));
     });
   });
 }, 30000);
+
+// ---------- Mis cuentas: alertas, cuadre y respaldo (ver cuentasMovil.js) ----------
+const MIME_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
+async function checkCuentasMovil(bot) {
+  if (!bot.sock || !bot.connected || bot.revisandoCuentas) return;
+  const chatId = chatDeCaja(bot);
+  if (!chatId) return;
+  bot.revisandoCuentas = true;
+  try {
+    cuentasMovil.releerPorRevisar();
+    cuentasMovil.revisarSalud();
+    for (const alerta of cuentasMovil.alertasPorMandar()) {
+      const enviado = await enviarMensaje(bot, chatId, { text: alerta.texto });
+      cuentasMovil.alertaMandada(alerta.id, enviado?.key?.id);
+    }
+    const resumen = cuentasMovil.resumenPorMandar();
+    if (resumen) {
+      const enviado = await enviarMensaje(bot, chatId, { text: resumen.texto });
+      cuentasMovil.resumenMandado(enviado?.key?.id, resumen);
+    }
+    const cuadre = cuentasMovil.cuadrePorMandar();
+    if (cuadre) {
+      const enviado = await enviarMensaje(bot, chatId, { text: cuadre.texto });
+      cuentasMovil.cuadreMandado(enviado?.key?.id, cuadre.saldos);
+    }
+    const respaldo = cuentasMovil.respaldoPorMandar();
+    if (respaldo) {
+      const archivo = await cuentasMovil.armarExcel();
+      await enviarMensaje(bot, chatId, {
+        document: archivo,
+        mimetype: MIME_XLSX,
+        fileName: `MORA-cuentas-${respaldo.archivo}.xlsx`,
+        caption: "📎 Respaldo mensual de Mis cuentas: todos tus movimientos, saldos y cuadres. Guárdalo.",
+      });
+      cuentasMovil.respaldoMandado(respaldo.clave);
+    }
+  } finally {
+    bot.revisandoCuentas = false;
+  }
+}
+
+// El respaldo en Excel cuando lo pide desde el panel.
+async function mandarRespaldoAlGrupo(userId) {
+  const bot = botDe(userId);
+  if (!bot.sock || !bot.connected) throw new Error("WhatsApp no está conectado ahora.");
+  const chatId = chatDeCaja(bot);
+  if (!chatId) throw new Error("No sé a qué chat mandarlo: elige el chat en Ajustes.");
+  const archivo = await contexto.correrComo(userId, () => cuentasMovil.armarExcel());
+  const hoy = businessDay.businessDayLabel();
+  await enviarMensaje(bot, chatId, { document: archivo, mimetype: MIME_XLSX, fileName: `MORA-cuentas-${hoy}.xlsx`, caption: "📎 Respaldo de Mis cuentas." });
+}
 
 // ---------- Los pagos del día en el "buenos días" ----------
 // Lo atrasado, lo que vence hoy y lo de mañana, para verlo en WhatsApp sin
@@ -1891,6 +1944,60 @@ function programarReconexion(bot, motivo) {
   }, espera);
 }
 
+// ---------- Lo pendiente que WhatsApp entrega al conectar ----------
+// Al conectar, WhatsApp manda lo que quedó pendiente en tandas de 100 y no
+// manda NADA más (ni los mensajes nuevos) hasta que cada cosa de la tanda
+// esté confirmada. Desde fines de noviembre de 2026 los estados (historias)
+// llegan como <status>, que esta versión de Baileys no conoce y nunca
+// confirma: la fila quedaba trabada para siempre, cada ~50 min WhatsApp
+// cortaba con "Stream Errored (ack)", y los mensajes del grupo de la caja
+// no llegaban. Acá se confirman esos estados (no se usan para nada) y, si la
+// fila se queda quieta sin haber terminado, se pide la tanda siguiente.
+const PAUSA_TANDA_MS = 4000;
+function atenderPendientesDeWhatsApp(bot, sock) {
+  const ws = sock.ws;
+  if (!ws?.on || typeof sock.sendNode !== "function") return;
+  let terminado = false;
+  let ultimo = 0;
+  let recibidos = 0;
+  let tandasPedidas = 0;
+  const marcar = (node) => {
+    if (node?.attrs?.offline === undefined) return;
+    ultimo = Date.now();
+    recibidos += 1;
+  };
+  for (const tipo of ["CB:message", "CB:receipt", "CB:notification", "CB:call", "CB:status"]) ws.on(tipo, marcar);
+
+  ws.on("CB:status", (node) => {
+    const a = node?.attrs || {};
+    if (!a.id || !a.from) return;
+    const attrs = { id: a.id, to: a.from, class: "status" };
+    if (a.participant) attrs.participant = a.participant;
+    if (a.type) attrs.type = a.type;
+    sock.sendNode({ tag: "ack", attrs }).catch(() => {});
+  });
+
+  ws.on("CB:ib,,offline", () => {
+    if (terminado) return;
+    terminado = true;
+    console.log(`[${bot.userId}] WhatsApp terminó de entregar lo pendiente (${recibidos} cosas, ${tandasPedidas} tandas extra).`);
+  });
+
+  const reloj = setInterval(() => {
+    if (terminado || sock !== bot.sock) return clearInterval(reloj);
+    if (!ultimo || Date.now() - ultimo < PAUSA_TANDA_MS) return;
+    ultimo = 0; // se vuelve a pedir solo cuando llegue algo de la tanda nueva
+    tandasPedidas += 1;
+    if (tandasPedidas === 1 || tandasPedidas % 10 === 0) {
+      console.log(`[${bot.userId}] Pidiendo a WhatsApp más pendientes (tanda ${tandasPedidas + 1}, van ${recibidos}).`);
+    }
+    sock
+      .sendNode({ tag: "ib", attrs: {}, content: [{ tag: "offline_batch", attrs: { count: "100" } }] })
+      .catch(() => {});
+  }, 1000);
+  reloj.unref?.();
+}
+
 async function startBot(userId) {
   const bot = botDe(userId);
   usarGruposGuardados(bot); // mientras conecta, ya reconoce sus grupos
@@ -1901,10 +2008,13 @@ async function startBot(userId) {
   const sock = makeWASocket({
     version,
     auth: state,
-    logger: P({ level: "silent" }),
+    // Diagnóstico (2/12): los avisos y errores internos de WhatsApp van al
+    // registro. Con "silent" no se veía por qué dejaron de llegar mensajes.
+    logger: P({ level: process.env.MORA_LOG_WHATSAPP || "warn" }),
   });
 
   bot.sock = sock;
+  atenderPendientesDeWhatsApp(bot, sock);
 
   sock.ev.on("creds.update", saveCreds);
 
@@ -1966,8 +2076,16 @@ async function startBot(userId) {
   // Solo escucha el grupo GANANCIAS: registro de caja chica y consultas
   // financieras. Todo lo demás (otros grupos, cotizaciones, keywords) no
   // existe en este bot — vive en el proyecto de delivery, aparte.
-  sock.ev.on("messages.upsert", ({ messages }) =>
+  sock.ev.on("messages.upsert", ({ messages, type }) =>
     contexto.correrComo(userId, () => {
+      // Diagnóstico (1/12): qué entrega WhatsApp, hasta 40 por arranque.
+      bot.logEntrada = (bot.logEntrada || 0) + 1;
+      if (bot.logEntrada <= 40) {
+        const m0 = messages[0] || {};
+        console.log(
+          `[${userId}] Entrada de WhatsApp: ${messages.length} (${type}) chat ${m0.key?.remoteJid} propio=${Boolean(m0.key?.fromMe)} contenido=${Boolean(m0.message)} "${m0.message ? extractText(m0).slice(0, 25) : ""}"`
+        );
+      }
       // Para la bitacora: esto entro por un mensaje de WhatsApp.
       contexto.marcarOrigen("whatsapp");
       return procesarMensajes(bot, messages);
@@ -1980,7 +2098,17 @@ async function startBot(userId) {
 async function procesarMensajes(bot, messages) {
   {
     for (const msg of messages) {
-      if (!msg?.message) continue;
+      if (!msg?.message) {
+        // Un mensaje que WhatsApp entregó sin poder leerse (cifrado: pasa
+        // al vincular de nuevo, hasta que el celular comparte las llaves).
+        // Antes se saltaba en silencio: ahora queda constancia.
+        if (msg?.key?.remoteJid?.endsWith("@g.us") || msg?.key?.fromMe) {
+          console.log(
+            `[${bot.userId}] Llegó un mensaje que no se pudo leer (chat ${msg?.key?.remoteJid}, tipo ${msg?.messageStubType ?? "?"} ${(msg?.messageStubParameters || []).join(" ").slice(0, 60)}).`
+          );
+        }
+        continue;
+      }
       // Dos protecciones contra responder dos veces lo mismo tras una
       // reconexión: no procesar un ID ya visto, y descartar lo que sea
       // historial viejo. NO se filtra por "type" porque los mensajes que
@@ -2020,7 +2148,13 @@ async function procesarMensajes(bot, messages) {
         );
       }
 
-      if (!esCajaChica && !esPrecios) continue;
+      if (!esCajaChica && !esPrecios) {
+        // Diagnóstico: un mensaje suyo en un grupo que no es el de la caja.
+        if (msg.key.fromMe && chatId.endsWith("@g.us") && /^\s*(menos|mas|más|\d)/i.test(extractText(msg))) {
+          console.log(`[${bot.userId}] Mensaje en un grupo que no es el de la caja (${chatId}, "${grupoActual?.name || "?"}"): no se anota.`);
+        }
+        continue;
+      }
 
       const rawText = extractText(msg).trim();
       if (esEcoDelBot(bot, rawText)) continue; // es una respuesta que mandó el propio bot
@@ -2049,6 +2183,35 @@ async function procesarMensajes(bot, messages) {
           } catch (err) {
             console.error("Error al responder consulta de precios:", err.message);
           }
+        }
+        continue;
+      }
+
+      // Respuesta al cuadre de cuentas: "ok" o "interbank 150" citándolo.
+      let respuestaCuadre = null;
+      try {
+        respuestaCuadre = cuentasMovil.responderCuadre(rawText, contextoCitado(msg)?.stanzaId);
+      } catch (err) {
+        respuestaCuadre = { texto: "No pude ajustar: " + err.message };
+      }
+      // Respuesta al resumen de consumos no anotados ("2", "1 3") o a
+      // "¿Es gasto tuyo?" de un consumo (1 / 2 / 3).
+      if (!respuestaCuadre) {
+        const otraPreguntaAbierta = [...bot.preguntas.values()].some((p) => p.chatId === chatId && Date.now() - p.cuando < RESPUESTA_SUELTA_MS);
+        const citadoId = contextoCitado(msg)?.stanzaId;
+        try {
+          respuestaCuadre =
+            cuentasMovil.responderResumen(rawText, citadoId, { permitirSuelto: !otraPreguntaAbierta }) ||
+            cuentasMovil.responderConsumo(rawText, citadoId, { permitirSuelto: !otraPreguntaAbierta });
+        } catch (err) {
+          respuestaCuadre = { texto: "No pude cambiarlo: " + err.message };
+        }
+      }
+      if (respuestaCuadre) {
+        try {
+          await enviarMensaje(bot, chatId, { text: respuestaCuadre.texto }, { quoted: msg });
+        } catch (err) {
+          console.error("No se pudo responder el cuadre:", err.message);
         }
         continue;
       }
@@ -2164,6 +2327,7 @@ module.exports = {
   logoutBot,
   getSock,
   avisarAlGrupo,
+  mandarRespaldoAlGrupo,
   chatsDisponibles,
   // Se exponen para poder probarlos sin levantar WhatsApp.
   parseCashboxLine,
@@ -2175,4 +2339,5 @@ module.exports = {
   handleCashboxEntries,
   textoPagosDelDia,
   hayQueAvisarSinGanancias,
+  atenderPendientesDeWhatsApp,
 };

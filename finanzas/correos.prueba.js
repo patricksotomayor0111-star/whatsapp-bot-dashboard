@@ -29,6 +29,8 @@ correrComo("prueba", () => {
   const gastos = () => cashbox.getMovimientos().filter((m) => m.tipo === "gasto");
   const ultimo = () => cuentas.estado().movimientos[0];
 
+  // (Regla de antes: todo consumo con tarjeta es gasto; ver anotar.prueba.js.)
+  cuentas.setAjustes({ reglaAnotar: false });
   // Un correo que llegó antes de crear las cuentas: ya está en el saldo inicial.
   const antes = Date.now() - 3 * 3600 * 1000;
   cuentas.addCuenta({ nombre: "Yape", tipo: "billetera", saldoInicial: 600 });
