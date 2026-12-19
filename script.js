@@ -1569,6 +1569,12 @@ addSpecialKeywordBtn.addEventListener("click", async () => {
     return;
   }
   if (!phrase) return;
+  // En un grupo de "solo autorizados" (como REPORTES) las keywords del grupo
+  // no sirven: solo cuentan las frases de sus números autorizados.
+  if (await redirigirAFraseDeNumero(groupId, groupName, phrase)) {
+    specialKeywordInput.value = "";
+    return;
+  }
   try {
     await fetch(`/api/keywords/special/${encodeURIComponent(groupId)}`, {
       method: "POST",
@@ -1762,8 +1768,23 @@ function renderExceptionsOverview(groups, sectorDefsList, exceptionsMap) {
         row.className = "flex items-center justify-between gap-2 py-1.5";
 
         const label = document.createElement("span");
-        label.className = "text-sm text-slate-600 whitespace-pre-line";
+        label.className = "text-sm text-slate-600 whitespace-pre-line flex-1 min-w-0";
         label.textContent = phrase;
+        const numLabel = document.createElement("span");
+        numLabel.className = "block text-[10px] text-slate-400";
+        numLabel.textContent = `📱 ${formatearNumero(number)}`;
+        label.appendChild(numLabel);
+
+        const borrarBtn = document.createElement("button");
+        borrarBtn.textContent = "🗑️";
+        borrarBtn.title = "Borrar esta frase";
+        borrarBtn.className = "shrink-0 text-sm px-2 py-1 rounded-full hover:bg-slate-100";
+        borrarBtn.addEventListener("click", async () => {
+          if (!confirm(`¿Borrar la frase "${phrase}" de ${formatearNumero(number)}?`)) return;
+          await borrarFraseNumero(groupId, number, phrase);
+          fetchExceptionsOverview();
+          fetchAutorizados();
+        });
 
         const toggleBtn = document.createElement("button");
         toggleBtn.textContent = active ? "ON" : "OFF";
@@ -1781,6 +1802,7 @@ function renderExceptionsOverview(groups, sectorDefsList, exceptionsMap) {
 
         row.appendChild(label);
         row.appendChild(toggleBtn);
+        row.appendChild(borrarBtn);
         groupCard.appendChild(row);
       });
 
@@ -1804,18 +1826,16 @@ addExceptionKeywordBtn.addEventListener("click", async () => {
     return;
   }
   if (!phrase) return;
-  try {
-    await fetch(`/api/exceptions/${encodeURIComponent(groupId)}/${encodeURIComponent(number)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ phrase }),
-    });
-    exceptionNumberInput.value = "";
-    exceptionKeywordInput.value = "";
-    await fetchExceptionsOverview();
-  } catch (err) {
-    console.error("No se pudo agregar la excepción:", err);
+  const r = await agregarFraseNumero(groupId, number, phrase);
+  if (!r.ok) {
+    alert(r.error);
+    return;
   }
+  alert(`✅ Frase agregada para ${formatearNumero(number)}.`);
+  exceptionNumberInput.value = "";
+  exceptionKeywordInput.value = "";
+  await fetchExceptionsOverview();
+  fetchAutorizados();
 });
 
 // ---------- Cotizaciones de delivery (zona no mapeada) ----------
@@ -3765,6 +3785,7 @@ const categoryLoaders = {
     poblarAlcanceEjemplos();
     populateExceptionGroupSelect();
     fetchExceptionsOverview();
+    fetchAutorizados();
   },
   categoryExcluded: () => {
     fetchExcludedNumbers();
@@ -3776,6 +3797,7 @@ const categoryLoaders = {
     populateMoveSelects();
     populateNoRemarcarSelect();
     fetchQuoteConfig();
+    fetchSoloAutorizados();
   },
   categoryTiming: () => {
     fetchDelay();
@@ -3911,4 +3933,445 @@ document.addEventListener("DOMContentLoaded", async () => {
   // Calidad de conexión (3 pings reales al servidor cada 12s).
   medirConexion();
   setInterval(medirConexion, 12000);
+});
+
+// ---------- Frases de un número (para los grupos de solo autorizados) ----------
+async function agregarFraseNumero(groupId, number, phrase) {
+  try {
+    const res = await fetch(`/api/exceptions/${encodeURIComponent(groupId)}/${encodeURIComponent(number)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ phrase }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, error: data.error || "No se pudo agregar la frase." };
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "No hay conexión con el bot. Intenta de nuevo." };
+  }
+}
+
+async function borrarFraseNumero(groupId, number, phrase) {
+  await fetch(`/api/exceptions/${encodeURIComponent(groupId)}/${encodeURIComponent(number)}/remove`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ phrase }),
+  }).catch(() => {});
+}
+
+async function cambiarFraseNumero(groupId, number, phrase, active) {
+  await fetch(`/api/exceptions/${encodeURIComponent(groupId)}/${encodeURIComponent(number)}/toggle`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ phrase, active }),
+  }).catch(() => {});
+}
+
+let soloAutorizadosData = { grupos: [], sinVer: [], nombres: [] };
+
+async function cargarSoloAutorizados() {
+  try {
+    const res = await fetch("/api/solo-autorizados");
+    soloAutorizadosData = await res.json();
+  } catch (err) {
+    console.error("No se pudo obtener los grupos de solo autorizados:", err);
+  }
+  return soloAutorizadosData;
+}
+
+// Si eligió una keyword especial para un grupo de solo autorizados, se le
+// explica y se ofrece ponerla en su número autorizado. true = ya se manejó.
+async function redirigirAFraseDeNumero(groupId, groupName, phrase) {
+  const datos = await cargarSoloAutorizados();
+  const grupo = (datos.grupos || []).find((g) => g.id === groupId);
+  if (!grupo) return false;
+  const numeros = grupo.numeros || [];
+  if (!numeros.length) {
+    alert(
+      `${groupName} solo le responde a números autorizados, y todavía no tiene ninguno.\n\n` +
+        "Agrega el número y su frase en Palabras clave → Números autorizados."
+    );
+    return true;
+  }
+  let numero = numeros[0].numero;
+  if (numeros.length > 1) {
+    const opciones = numeros.map((n, i) => `${i + 1}. ${formatearNumero(n.numero)}`).join("\n");
+    const elegido = prompt(`${groupName} solo le responde a sus números autorizados. ¿A cuál le agrego "${phrase}"?\n\n${opciones}\n\nEscribe el número de la lista:`);
+    const i = Number(elegido) - 1;
+    if (!numeros[i]) return true;
+    numero = numeros[i].numero;
+  } else if (
+    !confirm(
+      `${groupName} solo le responde a su número autorizado (${formatearNumero(numero)}): ahí las keywords del grupo no sirven.\n\n` +
+        `¿Agrego "${phrase}" como frase de ese número?`
+    )
+  ) {
+    return true;
+  }
+  const r = await agregarFraseNumero(groupId, numero, phrase);
+  alert(r.ok ? `✅ Listo: "${phrase}" quedó como frase de ${formatearNumero(numero)} en ${groupName}.` : r.error);
+  fetchAutorizados();
+  fetchExceptionsOverview();
+  return true;
+}
+
+const autorizadosLista = document.getElementById("autorizadosLista");
+const autorizadosVacio = document.getElementById("autorizadosVacio");
+
+function elemento(tag, clase, texto) {
+  const el = document.createElement(tag);
+  if (clase) el.className = clase;
+  if (texto !== undefined) el.textContent = texto;
+  return el;
+}
+
+const CLASE_CAMPO =
+  "w-full bg-white rounded-xl px-3 py-2.5 text-sm border border-slate-200 focus:outline-none focus:ring-2 focus:ring-rose-400/40";
+
+async function fetchAutorizados() {
+  const datos = await cargarSoloAutorizados();
+  pintarAutorizados(datos);
+}
+
+function pintarAutorizados(datos) {
+  autorizadosLista.innerHTML = "";
+  const grupos = datos.grupos || [];
+  autorizadosVacio.classList.toggle("hidden", grupos.length > 0);
+  grupos.forEach((g) => autorizadosLista.appendChild(tarjetaAutorizados(g)));
+  (datos.sinVer || []).forEach((nombre) => {
+    autorizadosLista.appendChild(
+      elemento("p", "text-xs text-amber-700", `⚠️ ${nombre}: el bot no ve ese grupo ahora (¿no está adentro, o le cambiaron el nombre?).`)
+    );
+  });
+}
+
+function tarjetaAutorizados(grupo) {
+  const card = elemento("div", "card bg-white space-y-3");
+  card.appendChild(elemento("p", "text-sm font-bold text-slate-800", `🔐 ${grupo.name}`));
+  const estado = elemento("p", "text-xs");
+  const avisar = (texto, error) => {
+    estado.textContent = texto;
+    estado.className = `text-xs ${error ? "text-brand-red" : "text-brand-green"}`;
+  };
+
+  if (!grupo.numeros.length) {
+    card.appendChild(
+      elemento("p", "text-xs text-amber-700", "⚠️ Este grupo no tiene ningún número autorizado: el bot no le responde a nadie acá.")
+    );
+  }
+
+  grupo.numeros.forEach(({ numero, frases }) => {
+    const bloque = elemento("div", "rounded-xl border border-slate-100 p-3 space-y-2");
+    bloque.appendChild(elemento("p", "text-xs font-bold text-slate-600", `📱 ${formatearNumero(numero)}`));
+
+    frases.forEach(({ phrase, active }) => {
+      const fila = elemento("div", "flex items-center gap-2");
+      fila.appendChild(elemento("span", "flex-1 min-w-0 text-sm text-slate-700 whitespace-pre-line", phrase));
+      const onOff = elemento(
+        "button",
+        `shrink-0 text-[10px] font-bold px-3 py-1 rounded-full ${active ? "bg-brand-green text-white" : "bg-slate-300 text-slate-600"}`,
+        active ? "ON" : "OFF"
+      );
+      onOff.addEventListener("click", async () => {
+        await cambiarFraseNumero(grupo.id, numero, phrase, !active);
+        fetchAutorizados();
+        fetchExceptionsOverview();
+      });
+      const borrar = elemento("button", "shrink-0 text-sm px-2 py-1 rounded-full hover:bg-slate-100", "🗑️");
+      borrar.title = "Borrar esta frase";
+      borrar.addEventListener("click", async () => {
+        if (!confirm(`¿Borrar la frase "${phrase}"?`)) return;
+        await borrarFraseNumero(grupo.id, numero, phrase);
+        fetchAutorizados();
+        fetchExceptionsOverview();
+      });
+      fila.append(onOff, borrar);
+      bloque.appendChild(fila);
+    });
+
+    // Agregar una frase a este número: solo se escribe la frase.
+    const nueva = elemento("textarea", CLASE_CAMPO);
+    nueva.rows = 2;
+    nueva.placeholder = "Frase nueva para este número…";
+    const agregar = elemento("button", "w-full rounded-xl px-4 py-2 text-sm font-semibold bg-rose-600 text-white active:scale-95 transition-all", "➕ Agregar frase");
+    agregar.addEventListener("click", async () => {
+      const frase = nueva.value.trim();
+      if (!frase) return avisar("Escribe la frase primero.", true);
+      const r = await agregarFraseNumero(grupo.id, numero, frase);
+      if (!r.ok) return avisar(r.error, true);
+      await fetchAutorizados();
+      fetchExceptionsOverview();
+    });
+
+    // Probar: ¿el bot respondería si este número escribe esto?
+    const prueba = elemento("textarea", CLASE_CAMPO);
+    prueba.rows = 2;
+    prueba.placeholder = "Pega un mensaje para probar si el bot respondería…";
+    const resultado = elemento("p", "text-xs");
+    const probar = elemento("button", "w-full rounded-xl px-4 py-2 text-sm font-semibold bg-violet-600 text-white active:scale-95 transition-all", "🧪 Probar");
+    probar.addEventListener("click", async () => {
+      const texto = prueba.value.trim();
+      if (!texto) return;
+      try {
+        const res = await fetch("/api/probar-frase", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ texto, groupId: grupo.id, numero }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "No se pudo probar.");
+        resultado.textContent = data.detecta
+          ? `✅ Sí respondería (coincide con "${data.keyword || "su frase"}").`
+          : `❌ No respondería. ${data.motivo?.texto || ""}`;
+        resultado.className = `text-xs ${data.detecta ? "text-brand-green" : "text-brand-red"}`;
+      } catch (err) {
+        resultado.textContent = err.message;
+        resultado.className = "text-xs text-brand-red";
+      }
+    });
+
+    bloque.append(nueva, agregar, prueba, probar, resultado);
+    card.appendChild(bloque);
+  });
+
+  // Otro número autorizado (con su primera frase).
+  const detalles = elemento("details", "");
+  detalles.appendChild(elemento("summary", "text-xs font-bold text-rose-600 cursor-pointer", "+ Agregar otro número autorizado"));
+  const caja = elemento("div", "mt-2 space-y-2");
+  const numeroInput = elemento("input", CLASE_CAMPO);
+  numeroInput.type = "tel";
+  numeroInput.inputMode = "numeric";
+  numeroInput.placeholder = "Número (ej: 930 475 931)";
+  const fraseInput = elemento("textarea", CLASE_CAMPO);
+  fraseInput.rows = 2;
+  fraseInput.placeholder = "Su primera frase…";
+  const agregarNumero = elemento("button", "w-full rounded-xl px-4 py-2 text-sm font-semibold bg-rose-600 text-white active:scale-95 transition-all", "Agregar número");
+  agregarNumero.addEventListener("click", async () => {
+    const numero = numeroInput.value.trim();
+    const frase = fraseInput.value.trim();
+    if (!numero || !frase) return avisar("Escribe el número y su primera frase.", true);
+    const r = await agregarFraseNumero(grupo.id, numero, frase);
+    if (!r.ok) return avisar(r.error, true);
+    await fetchAutorizados();
+    fetchExceptionsOverview();
+  });
+  caja.append(numeroInput, fraseInput, agregarNumero);
+  detalles.appendChild(caja);
+  if (!grupo.numeros.length) detalles.open = true;
+  card.append(detalles, estado);
+  return card;
+}
+
+// ---------- Grupos y sectores: qué grupos son "solo autorizados" ----------
+const soloAutorizadosLista = document.getElementById("soloAutorizadosLista");
+const soloAutorizadosSelect = document.getElementById("soloAutorizadosSelect");
+const soloAutorizadosAgregarBtn = document.getElementById("soloAutorizadosAgregarBtn");
+const soloAutorizadosEstado = document.getElementById("soloAutorizadosEstado");
+
+function avisoSoloAutorizados(texto, error) {
+  soloAutorizadosEstado.textContent = texto;
+  soloAutorizadosEstado.className = `text-xs mt-2 ${error ? "text-brand-red" : "text-brand-green"}`;
+}
+
+async function fetchSoloAutorizados() {
+  const datos = await cargarSoloAutorizados();
+  pintarSoloAutorizados(datos);
+}
+
+function pintarSoloAutorizados(datos) {
+  soloAutorizadosLista.innerHTML = "";
+  const marcados = [
+    ...(datos.grupos || []).map((g) => ({ id: g.id, nombre: g.name })),
+    ...(datos.sinVer || []).map((n) => ({ id: null, nombre: n })),
+  ];
+  if (!marcados.length) soloAutorizadosLista.appendChild(elemento("p", "text-xs text-slate-400", "Ningún grupo todavía."));
+  marcados.forEach(({ id, nombre }) => {
+    const chip = elemento("span", "inline-flex items-center gap-2 bg-rose-50 text-rose-700 text-xs font-semibold rounded-full pl-3 pr-1 py-1");
+    chip.appendChild(elemento("span", "", nombre));
+    const quitar = elemento("button", "w-6 h-6 rounded-full hover:bg-rose-100", "✕");
+    quitar.title = "Quitar";
+    quitar.addEventListener("click", async () => {
+      if (!confirm(`¿Quitar ${nombre}? El bot vuelve a responderle a cualquiera en ese grupo (menos a los ignorados).`)) return;
+      await cambiarSoloAutorizados({ groupId: id, nombre, activo: false });
+    });
+    chip.appendChild(quitar);
+    soloAutorizadosLista.appendChild(chip);
+  });
+
+  const actual = soloAutorizadosSelect.value;
+  const ya = new Set((datos.grupos || []).map((g) => g.id));
+  soloAutorizadosSelect.innerHTML = '<option value="">— Selecciona un grupo —</option>';
+  groupsData
+    .filter((g) => !ya.has(g.id))
+    .forEach((g) => {
+      const opt = elemento("option", "", g.name);
+      opt.value = g.id;
+      soloAutorizadosSelect.appendChild(opt);
+    });
+  if (actual) soloAutorizadosSelect.value = actual;
+}
+
+async function cambiarSoloAutorizados(cuerpo) {
+  try {
+    const res = await fetch("/api/solo-autorizados", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(cuerpo),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "No se pudo guardar.");
+    soloAutorizadosData = data;
+    pintarSoloAutorizados(data);
+    avisoSoloAutorizados(cuerpo.activo ? `✅ ${cuerpo.nombre} ahora es solo autorizados.` : `✅ ${cuerpo.nombre} volvió a ser normal.`);
+    return data;
+  } catch (err) {
+    avisoSoloAutorizados(err.message, true);
+    return null;
+  }
+}
+
+soloAutorizadosAgregarBtn.addEventListener("click", async () => {
+  const groupId = soloAutorizadosSelect.value;
+  if (!groupId) return avisoSoloAutorizados("Primero elige un grupo.", true);
+  const nombre = soloAutorizadosSelect.options[soloAutorizadosSelect.selectedIndex]?.textContent || "";
+  if (
+    !confirm(
+      `${nombre} va a ser solo autorizados: el bot NO le va a responder a nadie ahí, salvo a los números que agregues con sus frases.\n\n¿Seguimos?`
+    )
+  )
+    return;
+  const data = await cambiarSoloAutorizados({ groupId, nombre, activo: true });
+  const grupo = data?.grupos?.find((g) => g.id === groupId);
+  if (grupo && !grupo.numeros.length) {
+    avisoSoloAutorizados(`✅ Listo. Ahora agrega su número autorizado en Palabras clave → Números autorizados (si no, no responde a nadie).`);
+  }
+});
+
+// ---------- Buscador en las listas de grupos ----------
+// Son más de 70 grupos: arriba de cada lista se escribe una parte del nombre
+// y solo quedan esos. Si el que estaba elegido no calza, se elige el primero
+// que sí calza (así no hace falta ni abrir la lista).
+function normalizarBusqueda(t) {
+  return String(t || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
+}
+
+function ponerBuscador(select) {
+  if (!select || select.dataset.buscador) return;
+  select.dataset.buscador = "1";
+  const input = document.createElement("input");
+  input.type = "search";
+  input.placeholder = "🔍 Buscar grupo…";
+  input.className =
+    "w-full bg-slate-50 rounded-xl px-3 py-2 text-sm border border-slate-200 focus:outline-none focus:ring-2 focus:ring-slate-300 mb-1.5";
+  // Si el select está dentro de una fila (flex), el buscador va arriba de la fila.
+  const ancla = select.parentElement?.classList.contains("flex") ? select.parentElement : select;
+  ancla.parentElement.insertBefore(input, ancla);
+
+  const aplicar = () => {
+    const q = normalizarBusqueda(input.value);
+    let primero = null;
+    [...select.options].forEach((opt) => {
+      if (!opt.value) return; // "— Selecciona un grupo —" queda siempre
+      const calza = !q || normalizarBusqueda(opt.textContent).includes(q);
+      opt.hidden = !calza;
+      opt.disabled = !calza;
+      if (calza && !primero) primero = opt;
+    });
+    const elegido = select.options[select.selectedIndex];
+    if (q && primero && (!elegido || !elegido.value || elegido.hidden)) {
+      select.value = primero.value;
+      select.dispatchEvent(new Event("change"));
+    }
+  };
+  input.addEventListener("input", aplicar);
+  // Las listas se vuelven a llenar seguido: el filtro se reaplica solo.
+  new MutationObserver(() => {
+    if (input.value) aplicar();
+  }).observe(select, { childList: true });
+}
+
+[
+  "probarGrupoSelect",
+  "specialGroupSelect",
+  "exceptionGroupSelect",
+  "moveGroupSelect",
+  "noRemarcarGroupSelect",
+  "soloAutorizadosSelect",
+  "quoteGroupSelect",
+  "groupTimeWindowSelect",
+  "groupDelayGroupSelect",
+].forEach((id) => ponerBuscador(document.getElementById(id)));
+
+// ---------- Resumen del día ----------
+const resumenLink = document.getElementById("resumenLink");
+const resumenOverlay = document.getElementById("resumenOverlay");
+const closeResumen = document.getElementById("closeResumen");
+const resumenFecha = document.getElementById("resumenFecha");
+const resumenTotal = document.getElementById("resumenTotal");
+const resumenLista = document.getElementById("resumenLista");
+const resumenVacio = document.getElementById("resumenVacio");
+
+function nombreFecha(fecha, hoy) {
+  const ayer = new Date(Date.parse(`${hoy}T12:00:00Z`) - 86400000).toISOString().slice(0, 10);
+  const [a, m, d] = fecha.split("-");
+  const dia = new Date(Date.UTC(+a, +m - 1, +d, 12)).toLocaleDateString("es-PE", {
+    weekday: "long",
+    day: "numeric",
+    month: "short",
+    timeZone: "UTC",
+  });
+  if (fecha === hoy) return `Hoy · ${dia}`;
+  if (fecha === ayer) return `Ayer · ${dia}`;
+  return dia.charAt(0).toUpperCase() + dia.slice(1);
+}
+
+async function fetchResumen(fecha) {
+  try {
+    const res = await fetch(`/api/resumen-dia${fecha ? `?fecha=${encodeURIComponent(fecha)}` : ""}`);
+    pintarResumen(await res.json());
+  } catch (err) {
+    console.error("No se pudo obtener el resumen:", err);
+  }
+}
+
+function pintarResumen(r) {
+  resumenFecha.innerHTML = "";
+  (r.fechas || [r.fecha]).forEach((f) => {
+    const opt = elemento("option", "", nombreFecha(f, r.hoy));
+    opt.value = f;
+    resumenFecha.appendChild(opt);
+  });
+  resumenFecha.value = r.fecha;
+  resumenTotal.textContent = r.total || 0;
+  resumenLista.innerHTML = "";
+  resumenVacio.classList.toggle("hidden", (r.total || 0) > 0);
+  (r.sectores || []).forEach((s) => {
+    const card = elemento("div", "card bg-white space-y-1.5");
+    const titulo = elemento("div", "flex items-center justify-between");
+    titulo.append(elemento("span", "text-sm font-bold text-slate-800", s.label), elemento("span", "text-sm font-bold text-brand-green", String(s.total)));
+    card.appendChild(titulo);
+    s.grupos.forEach((g) => {
+      const fila = elemento("div", "flex items-center justify-between gap-2");
+      fila.append(elemento("span", "text-sm text-slate-600 min-w-0 truncate", g.nombre), elemento("span", "text-sm text-slate-800 font-semibold", String(g.n)));
+      card.appendChild(fila);
+    });
+    resumenLista.appendChild(card);
+  });
+}
+
+resumenLink.addEventListener("click", (e) => {
+  e.preventDefault();
+  closeDrawerFn();
+  resumenOverlay.classList.remove("hidden");
+  resumenOverlay.classList.add("flex");
+  fetchResumen();
+});
+resumenFecha.addEventListener("change", () => fetchResumen(resumenFecha.value));
+closeResumen.addEventListener("click", () => {
+  resumenOverlay.classList.add("hidden");
+  resumenOverlay.classList.remove("flex");
 });
