@@ -5,6 +5,8 @@ const quoteConfig = require("./quoteConfig");
 const sectors = require("./sectors");
 const dynamicKeywords = require("./dynamicKeywords");
 const numberExceptions = require("./numberExceptions");
+const soloAutorizados = require("./soloAutorizados");
+const resumenDia = require("./resumenDia");
 const excludedNumbers = require("./excludedNumbers");
 const pendingQuotes = require("./pendingQuotes");
 const pushSubscriptions = require("./pushSubscriptions");
@@ -744,6 +746,50 @@ app.post("/api/excluded-numbers/remove", (req, res) => {
   res.json({ ok: true, numeros: excludedNumbers.getAll() });
 });
 
+// ---------- Grupos "solo autorizados" y sus números ----------
+// Lista de esos grupos con cada número autorizado y sus frases, para la
+// tarjeta del panel (no hace falta elegir grupo ni escribir el número).
+function gruposSoloAutorizados() {
+  const nombres = soloAutorizados.lista();
+  const todas = numberExceptions.getAllExceptions();
+  const grupos = botState.groups
+    .filter((g) => soloAutorizados.es(g.name))
+    .map((g) => ({
+      id: g.id,
+      name: g.name,
+      numeros: Object.entries(todas)
+        .filter(([k, list]) => k.startsWith(`${g.id}::`) && Array.isArray(list) && list.length)
+        .map(([k, list]) => ({ numero: k.slice(g.id.length + 2), frases: list })),
+    }));
+  // Los que están en la lista pero el bot todavía no ve (no está en el grupo
+  // o cambió de nombre): se muestran igual, para poder quitarlos.
+  const vistos = new Set(grupos.map((g) => soloAutorizados.clave(g.name)));
+  const sinVer = nombres.filter((n) => !vistos.has(n));
+  return { grupos, sinVer, nombres };
+}
+
+app.get("/api/solo-autorizados", (req, res) => {
+  res.json(gruposSoloAutorizados());
+});
+
+app.post("/api/solo-autorizados", (req, res) => {
+  try {
+    const { groupId, nombre, activo } = req.body || {};
+    const grupo = groupId ? botState.groups.find((g) => g.id === groupId) : null;
+    const nombreGrupo = grupo ? grupo.name : nombre;
+    if (!nombreGrupo) throw new Error("No encuentro ese grupo.");
+    soloAutorizados.cambiar(nombreGrupo, Boolean(activo));
+    res.json({ ok: true, ...gruposSoloAutorizados() });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ---------- Resumen del día: cuántos pedidos marcó, por sector y grupo ----------
+app.get("/api/resumen-dia", (req, res) => {
+  res.json(resumenDia.resumen(req.query.fecha, (id) => sectors.getGroupSector(id), sectors.SECTOR_DEFS));
+});
+
 app.get("/api/exceptions", (req, res) => {
   res.json({ exceptions: numberExceptions.getAllExceptions() });
 });
@@ -754,6 +800,7 @@ app.get("/api/exceptions/:groupId/:number", (req, res) => {
 
 app.post("/api/exceptions/:groupId/:number", (req, res) => {
   try {
+    if (numberExceptions.canonicalNumber(req.params.number).length < 6) throw new Error("Ese número no parece completo.");
     numberExceptions.addException(req.params.groupId, req.params.number, req.body.phrase);
     res.json({ ok: true, list: numberExceptions.getExceptions(req.params.groupId, req.params.number) });
   } catch (err) {

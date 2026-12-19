@@ -29,6 +29,8 @@ const { positiveKeywords, excludedKeywords, defaultResponse } = require("./keywo
 const excludedNumbers = require("./excludedNumbers");
 const dynamicKeywords = require("./dynamicKeywords");
 const numberExceptions = require("./numberExceptions");
+const soloAutorizados = require("./soloAutorizados");
+const resumenDia = require("./resumenDia");
 const pendingQuotes = require("./pendingQuotes");
 const quoteConfig = require("./quoteConfig");
 const pushSubscriptions = require("./pushSubscriptions");
@@ -251,7 +253,7 @@ function buscarVenirTypo(text, grupoActual) {
 // palabra aceptando esos recortes.
 //
 // Se puede ser generoso SIN riesgo porque en esos grupos el bot ignora a
-// todos menos al número autorizado (ver GRUPOS_SOLO_AUTORIZADOS): un falso
+// todos menos al número autorizado (ver esGrupoSoloAutorizados): un falso
 // positivo solo podría venir de esa misma persona.
 function palabraSeParece(palabraMensaje, palabraFrase) {
   if (palabraMensaje === palabraFrase) return true;
@@ -805,7 +807,9 @@ const IGNORED_GROUP_NAMES = new Set(["GANANCIAS"]);
 // antes, cualquiera que escribiera "moto" activaba el bot, y había que ir
 // agregando cada número a la lista de ignorados uno por uno, después de que
 // ya había activado el bot al menos una vez.
-const GRUPOS_SOLO_AUTORIZADOS = new Set(["REPORTES BOX DELIVERY"]);
+//
+// Cuáles son estos grupos se elige en el panel (Grupos y sectores → Grupos
+// solo autorizados); por defecto, REPORTES BOX DELIVERY. Ver soloAutorizados.js.
 
 // Un mensaje que es SOLO la palabra clave más relleno ("box", "moto porfa",
 // "hola chicos moto") es un llamado y se marca sin consultarle a la IA: se
@@ -888,7 +892,7 @@ function esSoloLaClave(text, match) {
 }
 
 function esGrupoSoloAutorizados(nombreGrupo) {
-  return GRUPOS_SOLO_AUTORIZADOS.has(String(nombreGrupo || "").trim().toUpperCase());
+  return soloAutorizados.es(nombreGrupo);
 }
 
 // ---------- Cotización de delivery ----------
@@ -2064,6 +2068,7 @@ async function marcarPedido(
     );
     entry.sent = true;
     botState.history.unshift(entry);
+    resumenDia.registrar(chatId, groupName);
     if (botState.history.length > MAX_HISTORY) botState.history.length = MAX_HISTORY;
 
     // Avisa por notificación push (si hay algún dispositivo suscrito)

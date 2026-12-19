@@ -81,6 +81,7 @@
       </div>
       <nav class="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
         <a href="#" id="historyLink" class="drawer-link"><i class="fa-regular fa-clipboard w-5 text-brand-green"></i> Historial <span id="historyCount" class="text-slate-400 ml-auto">(0)</span></a>
+        <a href="#" id="resumenLink" class="drawer-link"><i class="fa-solid fa-chart-column w-5 text-brand-green"></i> Resumen del día</a>
         <a href="#" id="openCategoryKeywords" class="drawer-link"><i class="fa-solid fa-key w-5 text-brand-green"></i> Palabras clave</a>
         <a href="#" id="openCategoryExcluded" class="drawer-link"><i class="fa-solid fa-user-slash w-5 text-brand-green"></i> Números ignorados</a>
         <a href="#" id="openCategoryMedia" class="drawer-link"><i class="fa-solid fa-microphone w-5 text-brand-green"></i> Pedidos sin texto</a>
@@ -107,6 +108,26 @@
         <i class="fa-regular fa-clock text-2xl mb-2 block"></i>
         Todavía no hay respuestas registradas.
       </p>
+    </div>
+
+    <!-- Panel: Resumen del día -->
+    <div id="resumenOverlay" class="fixed inset-0 bg-brand-bg z-[60] hidden flex-col">
+      <div class="flex items-center justify-between px-5 py-4 border-b border-slate-100 bg-white">
+        <span class="font-bold text-slate-900">📊 Resumen del día</span>
+        <button id="closeResumen" class="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-slate-100 active:scale-90 transition-all">
+          <i class="fa-solid fa-xmark text-lg text-slate-500"></i>
+        </button>
+      </div>
+      <div class="flex-1 overflow-y-auto px-5 py-4 space-y-3">
+        <select id="resumenFecha" class="w-full bg-white rounded-xl px-3 py-2.5 text-sm border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-green/40"></select>
+        <div class="card bg-white flex items-center justify-between">
+          <span class="text-sm text-slate-600">Pedidos marcados</span>
+          <span id="resumenTotal" class="text-2xl font-bold text-slate-900">0</span>
+        </div>
+        <div id="resumenLista" class="space-y-3"></div>
+        <p id="resumenVacio" class="hidden text-center text-sm text-slate-400 py-6">Ese día el bot no marcó ningún pedido.</p>
+        <p class="text-xs text-slate-400">Cuenta cada "Voy" que mandó el bot. Se guarda un mes.</p>
+      </div>
     </div>
 
     <!-- Categoría: 🔑 Palabras clave -->
@@ -256,6 +277,18 @@
             </button>
           </div>
           <div id="specialKeywordList" class="space-y-1.5 mt-2"></div>
+        </section>
+
+        <!-- Números autorizados de los grupos "solo autorizados" (REPORTES) -->
+        <section>
+          <p class="eyebrow text-rose-600"><i class="fa-solid fa-user-lock"></i> NÚMEROS AUTORIZADOS</p>
+          <p class="text-xs text-slate-400 mt-1 mb-3">
+            En estos grupos el bot solo le responde a estos números, y solo con sus frases.
+            Acá agregas, apagas, borras y pruebas sus frases. Qué grupos son así se elige en
+            <b>Grupos y sectores → Grupos solo autorizados</b>.
+          </p>
+          <div id="autorizadosLista" class="space-y-3"></div>
+          <p id="autorizadosVacio" class="hidden text-xs text-slate-400">No hay grupos de solo autorizados.</p>
         </section>
 
         <!-- Excepciones número + grupo -->
@@ -430,6 +463,21 @@
             <option value="">— Mover a sector —</option>
           </select>
           <button id="moveGroupBtn" class="w-full rounded-xl px-4 py-2.5 text-sm font-semibold bg-purple-600 text-white active:scale-95 transition-all">📦 Mover grupo</button>
+        </section>
+
+        <!-- Grupos donde solo responden los números autorizados -->
+        <section>
+          <p class="eyebrow text-rose-600"><i class="fa-solid fa-user-lock"></i> GRUPOS SOLO AUTORIZADOS</p>
+          <p class="text-xs text-slate-400 mt-1 mb-2">
+            En estos grupos el bot <b>no le responde a nadie</b>, salvo a los números autorizados y con sus frases
+            (Palabras clave → Números autorizados). Sirve para grupos con muchos repartidores, como REPORTES.
+          </p>
+          <div id="soloAutorizadosLista" class="flex flex-wrap gap-2 mb-2"></div>
+          <select id="soloAutorizadosSelect" class="w-full bg-white rounded-xl px-3 py-2.5 text-sm border border-slate-200 focus:outline-none focus:ring-2 focus:ring-rose-400/40 mb-2">
+            <option value="">— Selecciona un grupo —</option>
+          </select>
+          <button id="soloAutorizadosAgregarBtn" class="w-full rounded-xl px-4 py-2.5 text-sm font-semibold bg-rose-600 text-white active:scale-95 transition-all">🔐 Hacer solo autorizados</button>
+          <p id="soloAutorizadosEstado" class="text-xs mt-2"></p>
         </section>
 
         <!-- Grupo: remarcar / sin remarcar -->
