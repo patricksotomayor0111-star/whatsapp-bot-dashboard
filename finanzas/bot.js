@@ -51,6 +51,7 @@ const prestamos = require("./prestamos");
 const diasLibres = require("./diasLibres");
 const deshacerWhatsapp = require("./deshacerWhatsapp");
 const cuentasMovil = require("./cuentasMovil");
+const rutina = require("./rutina");
 
 // Identificadores propios de la cuenta, para reconocer el chat de
 // "mensajes contigo mismo".
@@ -1745,6 +1746,7 @@ setInterval(() => {
       checkMorningSchedule(bot).catch((err) => console.error(`[${bot.userId}] checkMorningSchedule:`, err.message));
       checkNightSchedule(bot).catch((err) => console.error(`[${bot.userId}] checkNightSchedule:`, err.message));
       checkCuentasMovil(bot).catch((err) => console.error(`[${bot.userId}] checkCuentasMovil:`, err.message));
+      checkRutina(bot).catch((err) => console.error(`[${bot.userId}] checkRutina:`, err.message));
     });
   });
 }, 30000);
@@ -1847,6 +1849,24 @@ async function checkNightSchedule(bot) {
   } catch (err) {
     console.error("Error al mandar el aviso de las 10 pm:", err.message);
   }
+}
+
+// ---------- La rutina del día, a su número personal (ver rutina.js) ----------
+// Solo para el dueño: es SU rutina, las otras cuentas no la tienen que
+// recibir. Se marca como mandada ANTES de mandar, igual que los mensajes
+// programados: mejor perder una que repetirla cada 30 segundos.
+async function checkRutina(bot) {
+  if (bot.userId !== users.DUENO_ID) return;
+  if (!bot.sock || !bot.connected) return;
+  const chatId = rutina.destino();
+  if (!chatId) return;
+  const pendiente = rutina.porMandar();
+  if (!pendiente) return;
+  rutina.mandada(pendiente.fecha);
+  await enviarMensaje(bot, chatId, { text: pendiente.texto });
+  pushSubscriptions
+    .notifyAll({ title: "📋 Tu rutina de hoy", body: "Ya está en tu WhatsApp." })
+    .catch((err) => console.error("Error al notificar la rutina:", err.message));
 }
 
 // ---------- Recordatorios de pagos: notificación diaria de las 8am ----------
