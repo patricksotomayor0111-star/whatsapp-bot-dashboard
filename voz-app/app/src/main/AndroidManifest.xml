@@ -10,6 +10,10 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Compartir mi ubicación (Mi asistente en el panel). -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
 
     <!-- Para encontrar el lector de voz del celular (Android 11+). -->
     <queries>
@@ -50,6 +54,11 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Lee en voz alta los mensajes de los grupos de pedidos mientras el celular está con la pantalla apagada." />
         </service>
+
+        <service
+            android:name=".UbicacionService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
 
         <!-- Botón en la cortina de accesos rápidos (junto a la linterna). -->
         <service

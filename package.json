@@ -14,6 +14,7 @@
     "@whiskeysockets/baileys": "7.0.0-rc13",
     "exceljs": "^4.4.0",
     "express": "^4.19.2",
+    "leaflet": "1.9.4",
     "multer": "^2.2.0",
     "pino": "^9.3.2",
     "qrcode-terminal": "^0.12.0",

@@ -29,6 +29,9 @@ const { positiveKeywords, excludedKeywords, defaultResponse } = require("./keywo
 const excludedNumbers = require("./excludedNumbers");
 const dynamicKeywords = require("./dynamicKeywords");
 const numberExceptions = require("./numberExceptions");
+const soloAutorizados = require("./soloAutorizados");
+const resumenDia = require("./resumenDia");
+const asistente = require("./asistente");
 const pendingQuotes = require("./pendingQuotes");
 const quoteConfig = require("./quoteConfig");
 const pushSubscriptions = require("./pushSubscriptions");
@@ -251,7 +254,7 @@ function buscarVenirTypo(text, grupoActual) {
 // palabra aceptando esos recortes.
 //
 // Se puede ser generoso SIN riesgo porque en esos grupos el bot ignora a
-// todos menos al número autorizado (ver GRUPOS_SOLO_AUTORIZADOS): un falso
+// todos menos al número autorizado (ver esGrupoSoloAutorizados): un falso
 // positivo solo podría venir de esa misma persona.
 function palabraSeParece(palabraMensaje, palabraFrase) {
   if (palabraMensaje === palabraFrase) return true;
@@ -805,7 +808,9 @@ const IGNORED_GROUP_NAMES = new Set(["GANANCIAS"]);
 // antes, cualquiera que escribiera "moto" activaba el bot, y había que ir
 // agregando cada número a la lista de ignorados uno por uno, después de que
 // ya había activado el bot al menos una vez.
-const GRUPOS_SOLO_AUTORIZADOS = new Set(["REPORTES BOX DELIVERY"]);
+//
+// Cuáles son estos grupos se elige en el panel (Grupos y sectores → Grupos
+// solo autorizados); por defecto, REPORTES BOX DELIVERY. Ver soloAutorizados.js.
 
 // Un mensaje que es SOLO la palabra clave más relleno ("box", "moto porfa",
 // "hola chicos moto") es un llamado y se marca sin consultarle a la IA: se
@@ -888,7 +893,7 @@ function esSoloLaClave(text, match) {
 }
 
 function esGrupoSoloAutorizados(nombreGrupo) {
-  return GRUPOS_SOLO_AUTORIZADOS.has(String(nombreGrupo || "").trim().toUpperCase());
+  return soloAutorizados.es(nombreGrupo);
 }
 
 // ---------- Cotización de delivery ----------
@@ -1259,8 +1264,11 @@ function esMensajeViejo(msg) {
 // bot apagado podía llegar segundos después de activarlo y marcarse.
 let activadoEnMs = 0;
 
-function setBotActivo(valor) {
+// origen: "manual" (desde el panel) o "pedido" (se apaga solo tras marcar).
+// Lo usa "Mi asistente" para aprender cuándo trabaja (si está aprendiendo).
+function setBotActivo(valor, origen = "manual") {
   const nuevo = Boolean(valor);
+  if (nuevo !== botState.active) asistente.anotar(nuevo ? "prendido" : "apagado", { origen });
   if (nuevo && !botState.active) activadoEnMs = Date.now();
   botState.active = nuevo;
   return botState.active;
@@ -1500,6 +1508,95 @@ function programarReconexion(motivo) {
   }, espera);
 }
 
+// ---------- Lo pendiente que WhatsApp entrega al conectar ----------
+// Al conectar, WhatsApp manda lo pendiente en tandas de 100 y no manda NADA
+// más (ni los mensajes nuevos) hasta que cada cosa de la tanda esté
+// confirmada. Desde fines de noviembre de 2026 los estados (historias)
+// llegan como <status>, que esta versión de Baileys no conoce y nunca
+// confirma: la fila quedaba trabada, cada ~50 min WhatsApp cortaba la
+// conexión y el bot no veía los mensajes de los grupos. Acá se confirman
+// esos estados y, si la fila se queda quieta sin terminar, se pide la
+// tanda siguiente. (Lo mismo que en MORA.)
+const PAUSA_TANDA_MS = 4000;
+// Lo que esta versión de Baileys sabe procesar de lo pendiente (y confirma).
+const TIPOS_DE_BAILEYS = new Set(["message", "receipt", "notification", "call"]);
+// Lo que llega en vivo y Baileys ya maneja (o que no lleva confirmación).
+const TIPOS_CONOCIDOS = new Set([
+  "message", "receipt", "notification", "call", "status", "iq", "ib", "ack", "presence",
+  "chatstate", "success", "failure", "stream:error", "xmlstreamend", "notice",
+]);
+function atenderPendientesDeWhatsApp(sock) {
+  const ws = sock.ws;
+  if (!ws?.on || typeof sock.sendNode !== "function") return;
+  let terminado = false;
+  let ultimo = 0;
+  let recibidos = 0;
+  let tandasPedidas = 0;
+  const porTipo = {};
+  const avisados = new Set();
+
+  const confirmar = (node) => {
+    const a = node.attrs || {};
+    const attrs = { id: a.id, to: a.from, class: node.tag };
+    if (a.participant) attrs.participant = a.participant;
+    if (a.type) attrs.type = a.type;
+    sock.sendNode({ tag: "ack", attrs }).catch(() => {});
+  };
+
+  // Todo lo que llega pasa por acá (antes de que Baileys lo reparta).
+  ws.on("frame", (node) => {
+    if (!node || node instanceof Uint8Array || !node.tag) return;
+    const a = node.attrs || {};
+    const pendiente = a.offline !== undefined;
+    if (pendiente) {
+      ultimo = Date.now();
+      recibidos += 1;
+      porTipo[node.tag] = (porTipo[node.tag] || 0) + 1;
+    }
+    if (!a.id || !a.from) return;
+    // Los estados: esta versión de Baileys no los conoce.
+    // Y cualquier cosa NUEVA que WhatsApp empiece a mandar mañana: si no se
+    // confirma, la fila se traba igual que con los estados. Se confirma y
+    // queda anotado en el registro, una vez por tipo.
+    const nuevo = pendiente ? !TIPOS_DE_BAILEYS.has(node.tag) : !TIPOS_CONOCIDOS.has(node.tag);
+    if (node.tag !== "status" && !nuevo) return;
+    confirmar(node);
+    if (node.tag !== "status" && !avisados.has(node.tag)) {
+      avisados.add(node.tag);
+      console.log(`WhatsApp mandó algo que no conozco ("${node.tag}"): lo confirmé para que no se trabe la fila.`);
+    }
+  });
+
+  ws.on("CB:ib,,offline", () => {
+    if (terminado) return;
+    terminado = true;
+    console.log(`WhatsApp terminó de entregar lo pendiente (${recibidos} cosas, ${tandasPedidas} tandas extra).`);
+  });
+
+  const reloj = setInterval(() => {
+    if (terminado || !(!currentSock || sock === currentSock)) return clearInterval(reloj);
+    if (!ultimo || Date.now() - ultimo < PAUSA_TANDA_MS) return;
+    ultimo = 0; // se vuelve a pedir solo cuando llegue algo de la tanda nueva
+    tandasPedidas += 1;
+    if (tandasPedidas === 1 || tandasPedidas % 10 === 0) {
+      console.log(`Pidiendo a WhatsApp más pendientes (tanda ${tandasPedidas + 1}, van ${recibidos}).`);
+    }
+    sock
+      .sendNode({ tag: "ib", attrs: {}, content: [{ tag: "offline_batch", attrs: { count: "100" } }] })
+      .catch(() => {});
+  }, 1000);
+  reloj.unref?.();
+
+  // Si a los 3 minutos de conectar WhatsApp no terminó de entregar lo
+  // pendiente, algo nuevo lo está trabando: queda escrito en el registro con
+  // qué llegó, para encontrarlo al toque.
+  const vigia = setTimeout(() => {
+    if (terminado || !(!currentSock || sock === currentSock) || !recibidos) return;
+    console.log(`⚠️ WhatsApp no termina de entregar lo pendiente (van ${recibidos}: ${JSON.stringify(porTipo)}). Puede haber algo nuevo que no se confirma.`);
+  }, 3 * 60 * 1000);
+  vigia.unref?.();
+}
+
 async function startBot() {
   // Mientras conecta, el panel ya muestra la última lista de grupos.
   usarGruposGuardados();
@@ -1513,6 +1610,7 @@ async function startBot() {
   });
 
   currentSock = sock;
+  atenderPendientesDeWhatsApp(sock);
 
   sock.ev.on("creds.update", saveCreds);
 
@@ -1541,7 +1639,11 @@ async function startBot() {
         lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
 
       if (shouldReconnect) {
-        programarReconexion("Conexión cerrada.");
+        // El código y el motivo: "Stream Errored (ack)" cada ~50 min es la
+        // señal de que la fila de pendientes se trabó (ver atenderPendientesDeWhatsApp).
+        const codigo = lastDisconnect?.error?.output?.statusCode;
+        const detalle = String(lastDisconnect?.error?.message || "").slice(0, 100);
+        programarReconexion(`Conexión cerrada (${codigo || "sin código"}${detalle ? `: ${detalle}` : ""}).`);
       } else {
         console.log("Sesión cerrada. Generando un nuevo QR para vincular...");
         fs.rmSync(SESSION_PATH, { recursive: true, force: true });
@@ -1913,6 +2015,9 @@ async function despacharPedido(
     return false;
   }
 
+  // "Mi asistente": dónde y a qué hora hay pedidos (marcados o no).
+  asistente.anotar("pedido", { grupoId: chatId, grupo: groupName, sector: sectorId, prendido: botState.active });
+
   // Recién acá se corta por bot apagado: MARCAR sí necesita el bot
   // prendido. Lo de arriba (guardar un pedido para más tarde) no, y
   // por eso el corte bajó hasta este punto.
@@ -2009,6 +2114,8 @@ async function marcarPedido(
     );
     entry.sent = true;
     botState.history.unshift(entry);
+    resumenDia.registrar(chatId, groupName);
+    asistente.anotar("marcado", { grupoId: chatId, grupo: groupName, sector: getGroupSector(chatId) });
     if (botState.history.length > MAX_HISTORY) botState.history.length = MAX_HISTORY;
 
     // Avisa por notificación push (si hay algún dispositivo suscrito)
@@ -2021,7 +2128,7 @@ async function marcarPedido(
       .catch((err) => console.error("Error al mandar notificación push:", err.message));
 
     // El bot se apaga solo después de responder: hay que reactivarlo a mano.
-    setBotActivo(false);
+    setBotActivo(false, "pedido");
     return true;
   } catch (err) {
     console.error("Error al enviar la respuesta:", err.message);
@@ -2502,4 +2609,5 @@ module.exports = {
   despacharPedido,
   despacharDatosCliente,
   analizarDeteccion,
+  atenderPendientesDeWhatsApp,
 };
