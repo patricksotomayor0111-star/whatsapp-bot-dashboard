@@ -1518,6 +1518,13 @@ function programarReconexion(motivo) {
 // esos estados y, si la fila se queda quieta sin terminar, se pide la
 // tanda siguiente. (Lo mismo que en MORA.)
 const PAUSA_TANDA_MS = 4000;
+// Lo que esta versión de Baileys sabe procesar de lo pendiente (y confirma).
+const TIPOS_DE_BAILEYS = new Set(["message", "receipt", "notification", "call"]);
+// Lo que llega en vivo y Baileys ya maneja (o que no lleva confirmación).
+const TIPOS_CONOCIDOS = new Set([
+  "message", "receipt", "notification", "call", "status", "iq", "ib", "ack", "presence",
+  "chatstate", "success", "failure", "stream:error", "xmlstreamend", "notice",
+]);
 function atenderPendientesDeWhatsApp(sock) {
   const ws = sock.ws;
   if (!ws?.on || typeof sock.sendNode !== "function") return;
@@ -1525,20 +1532,39 @@ function atenderPendientesDeWhatsApp(sock) {
   let ultimo = 0;
   let recibidos = 0;
   let tandasPedidas = 0;
-  const marcar = (node) => {
-    if (node?.attrs?.offline === undefined) return;
-    ultimo = Date.now();
-    recibidos += 1;
-  };
-  for (const tipo of ["CB:message", "CB:receipt", "CB:notification", "CB:call", "CB:status"]) ws.on(tipo, marcar);
+  const porTipo = {};
+  const avisados = new Set();
 
-  ws.on("CB:status", (node) => {
-    const a = node?.attrs || {};
-    if (!a.id || !a.from) return;
-    const attrs = { id: a.id, to: a.from, class: "status" };
+  const confirmar = (node) => {
+    const a = node.attrs || {};
+    const attrs = { id: a.id, to: a.from, class: node.tag };
     if (a.participant) attrs.participant = a.participant;
     if (a.type) attrs.type = a.type;
     sock.sendNode({ tag: "ack", attrs }).catch(() => {});
+  };
+
+  // Todo lo que llega pasa por acá (antes de que Baileys lo reparta).
+  ws.on("frame", (node) => {
+    if (!node || node instanceof Uint8Array || !node.tag) return;
+    const a = node.attrs || {};
+    const pendiente = a.offline !== undefined;
+    if (pendiente) {
+      ultimo = Date.now();
+      recibidos += 1;
+      porTipo[node.tag] = (porTipo[node.tag] || 0) + 1;
+    }
+    if (!a.id || !a.from) return;
+    // Los estados: esta versión de Baileys no los conoce.
+    // Y cualquier cosa NUEVA que WhatsApp empiece a mandar mañana: si no se
+    // confirma, la fila se traba igual que con los estados. Se confirma y
+    // queda anotado en el registro, una vez por tipo.
+    const nuevo = pendiente ? !TIPOS_DE_BAILEYS.has(node.tag) : !TIPOS_CONOCIDOS.has(node.tag);
+    if (node.tag !== "status" && !nuevo) return;
+    confirmar(node);
+    if (node.tag !== "status" && !avisados.has(node.tag)) {
+      avisados.add(node.tag);
+      console.log(`WhatsApp mandó algo que no conozco ("${node.tag}"): lo confirmé para que no se trabe la fila.`);
+    }
   });
 
   ws.on("CB:ib,,offline", () => {
@@ -1548,9 +1574,9 @@ function atenderPendientesDeWhatsApp(sock) {
   });
 
   const reloj = setInterval(() => {
-    if (terminado || sock !== currentSock) return clearInterval(reloj);
+    if (terminado || !(!currentSock || sock === currentSock)) return clearInterval(reloj);
     if (!ultimo || Date.now() - ultimo < PAUSA_TANDA_MS) return;
-    ultimo = 0;
+    ultimo = 0; // se vuelve a pedir solo cuando llegue algo de la tanda nueva
     tandasPedidas += 1;
     if (tandasPedidas === 1 || tandasPedidas % 10 === 0) {
       console.log(`Pidiendo a WhatsApp más pendientes (tanda ${tandasPedidas + 1}, van ${recibidos}).`);
@@ -1560,6 +1586,15 @@ function atenderPendientesDeWhatsApp(sock) {
       .catch(() => {});
   }, 1000);
   reloj.unref?.();
+
+  // Si a los 3 minutos de conectar WhatsApp no terminó de entregar lo
+  // pendiente, algo nuevo lo está trabando: queda escrito en el registro con
+  // qué llegó, para encontrarlo al toque.
+  const vigia = setTimeout(() => {
+    if (terminado || !(!currentSock || sock === currentSock) || !recibidos) return;
+    console.log(`⚠️ WhatsApp no termina de entregar lo pendiente (van ${recibidos}: ${JSON.stringify(porTipo)}). Puede haber algo nuevo que no se confirma.`);
+  }, 3 * 60 * 1000);
+  vigia.unref?.();
 }
 
 async function startBot() {
@@ -1604,7 +1639,11 @@ async function startBot() {
         lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
 
       if (shouldReconnect) {
-        programarReconexion("Conexión cerrada.");
+        // El código y el motivo: "Stream Errored (ack)" cada ~50 min es la
+        // señal de que la fila de pendientes se trabó (ver atenderPendientesDeWhatsApp).
+        const codigo = lastDisconnect?.error?.output?.statusCode;
+        const detalle = String(lastDisconnect?.error?.message || "").slice(0, 100);
+        programarReconexion(`Conexión cerrada (${codigo || "sin código"}${detalle ? `: ${detalle}` : ""}).`);
       } else {
         console.log("Sesión cerrada. Generando un nuevo QR para vincular...");
         fs.rmSync(SESSION_PATH, { recursive: true, force: true });
@@ -2570,4 +2609,5 @@ module.exports = {
   despacharPedido,
   despacharDatosCliente,
   analizarDeteccion,
+  atenderPendientesDeWhatsApp,
 };
