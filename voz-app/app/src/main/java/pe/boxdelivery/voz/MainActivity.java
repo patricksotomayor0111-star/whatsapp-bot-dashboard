@@ -51,6 +51,9 @@ public class MainActivity extends Activity {
     private TextView txtUltimos;
     private Button btnNotificaciones;
     private Button btnBateria;
+    private Button btnUbicacion;
+    private TextView txtUbicacion;
+    private static final int PEDIR_UBICACION = 7;
     private TextToSpeech ttsPrueba;
 
     private final Runnable refrescar = new Runnable() {
@@ -168,6 +171,53 @@ public class MainActivity extends Activity {
         pintar();
     }
 
+    // ---------- Compartir mi ubicación ----------
+    private void alternarUbicacion() {
+        if (Prefs.ubicacion(this)) {
+            UbicacionService.apagar(this);
+            pintar();
+            return;
+        }
+        if (!Prefs.vinculada(this)) {
+            Toast.makeText(this, "Primero vincula la app (abajo).", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!UbicacionService.tienePermiso(this)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Permiso de ubicación")
+                    .setMessage("Android te va a preguntar si la app puede usar tu ubicación. Elige \"Mientras se usa la app\" y \"Ubicación precisa\".\n\n"
+                            + "Sigue funcionando con la pantalla apagada: el aviso fijo \"📍 Compartiendo\" la mantiene prendida.")
+                    .setPositiveButton("Entendido", (d, w) -> requestPermissions(new String[]{
+                            Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, PEDIR_UBICACION))
+                    .setNegativeButton("Cancelar", null)
+                    .show();
+            return;
+        }
+        prenderUbicacion();
+    }
+
+    private void prenderUbicacion() {
+        pedirNotificaciones();
+        try {
+            UbicacionService.prender(this);
+        } catch (RuntimeException e) {
+            Prefs.setUbicacion(this, false);
+            Toast.makeText(this, "Android no dejó prender la ubicación: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+        pintar();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int codigo, String[] permisos, int[] resultados) {
+        super.onRequestPermissionsResult(codigo, permisos, resultados);
+        if (codigo != PEDIR_UBICACION) return;
+        if (UbicacionService.tienePermiso(this)) {
+            prenderUbicacion();
+        } else {
+            Toast.makeText(this, "Sin el permiso de ubicación no se puede compartir. Puedes darlo en Ajustes → Apps → Voz Pedidos → Permisos.", Toast.LENGTH_LONG).show();
+        }
+    }
+
     private void probarVoz() {
         AudioAttributes alarma = new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_ALARM)
@@ -251,6 +301,16 @@ public class MainActivity extends Activity {
             txtVinculo.setTextColor(Color.parseColor("#B91C1C"));
         }
 
+        boolean compartiendo = Prefs.ubicacion(this);
+        btnUbicacion.setText(compartiendo ? "📍  Compartiendo · toca para apagar" : "📍  Apagado · toca para compartir");
+        fondo(btnUbicacion, compartiendo ? VERDE : GRIS, 12);
+        if (!compartiendo) {
+            txtUbicacion.setText("No manda tu ubicación.");
+        } else {
+            long hace = UbicacionService.ultimoEnvioMs > 0 ? (System.currentTimeMillis() - UbicacionService.ultimoEnvioMs) / 60000 : -1;
+            txtUbicacion.setText(UbicacionService.estado + (hace >= 0 ? " Último envío: " + (hace == 0 ? "recién." : "hace " + hace + " min.") : ""));
+        }
+
         btnNotificaciones.setVisibility(notificacionesPermitidas() ? View.GONE : View.VISIBLE);
         btnBateria.setText(sinAhorroDeBateria() ? "✅ Ahorro de batería quitado" : "1. Quitar el ahorro de batería");
 
@@ -312,6 +372,15 @@ public class MainActivity extends Activity {
             public void onStopTrackingTouch(SeekBar s) {}
         });
         col.addView(volumen, margen(8));
+
+        col.addView(subtitulo("📍 Compartir mi ubicación"), margen(22));
+        col.addView(texto("Le manda al bot dónde estás, para el mapa y para que aprenda de ti (panel → Mi asistente). "
+                + "Es aparte de la voz. Se guarda solo en tu servidor.", 13, SUAVE));
+        btnUbicacion = boton("", GRIS);
+        btnUbicacion.setOnClickListener(v -> alternarUbicacion());
+        col.addView(btnUbicacion, margen(8));
+        txtUbicacion = texto("", 13, SUAVE);
+        col.addView(txtUbicacion, margen(4));
 
         col.addView(subtitulo("Para que no se apague en la noche"), margen(22));
         col.addView(texto("Xiaomi cierra las apps para ahorrar batería. Haz estos pasos una sola vez:", 13, SUAVE));

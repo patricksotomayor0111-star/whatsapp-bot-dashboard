@@ -31,6 +31,7 @@ const dynamicKeywords = require("./dynamicKeywords");
 const numberExceptions = require("./numberExceptions");
 const soloAutorizados = require("./soloAutorizados");
 const resumenDia = require("./resumenDia");
+const asistente = require("./asistente");
 const pendingQuotes = require("./pendingQuotes");
 const quoteConfig = require("./quoteConfig");
 const pushSubscriptions = require("./pushSubscriptions");
@@ -1263,8 +1264,11 @@ function esMensajeViejo(msg) {
 // bot apagado podía llegar segundos después de activarlo y marcarse.
 let activadoEnMs = 0;
 
-function setBotActivo(valor) {
+// origen: "manual" (desde el panel) o "pedido" (se apaga solo tras marcar).
+// Lo usa "Mi asistente" para aprender cuándo trabaja (si está aprendiendo).
+function setBotActivo(valor, origen = "manual") {
   const nuevo = Boolean(valor);
+  if (nuevo !== botState.active) asistente.anotar(nuevo ? "prendido" : "apagado", { origen });
   if (nuevo && !botState.active) activadoEnMs = Date.now();
   botState.active = nuevo;
   return botState.active;
@@ -1972,6 +1976,9 @@ async function despacharPedido(
     return false;
   }
 
+  // "Mi asistente": dónde y a qué hora hay pedidos (marcados o no).
+  asistente.anotar("pedido", { grupoId: chatId, grupo: groupName, sector: sectorId, prendido: botState.active });
+
   // Recién acá se corta por bot apagado: MARCAR sí necesita el bot
   // prendido. Lo de arriba (guardar un pedido para más tarde) no, y
   // por eso el corte bajó hasta este punto.
@@ -2069,6 +2076,7 @@ async function marcarPedido(
     entry.sent = true;
     botState.history.unshift(entry);
     resumenDia.registrar(chatId, groupName);
+    asistente.anotar("marcado", { grupoId: chatId, grupo: groupName, sector: getGroupSector(chatId) });
     if (botState.history.length > MAX_HISTORY) botState.history.length = MAX_HISTORY;
 
     // Avisa por notificación push (si hay algún dispositivo suscrito)
@@ -2081,7 +2089,7 @@ async function marcarPedido(
       .catch((err) => console.error("Error al mandar notificación push:", err.message));
 
     // El bot se apaga solo después de responder: hay que reactivarlo a mano.
-    setBotActivo(false);
+    setBotActivo(false, "pedido");
     return true;
   } catch (err) {
     console.error("Error al enviar la respuesta:", err.message);

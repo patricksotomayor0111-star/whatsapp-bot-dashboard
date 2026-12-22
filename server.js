@@ -7,6 +7,7 @@ const dynamicKeywords = require("./dynamicKeywords");
 const numberExceptions = require("./numberExceptions");
 const soloAutorizados = require("./soloAutorizados");
 const resumenDia = require("./resumenDia");
+const asistente = require("./asistente");
 const excludedNumbers = require("./excludedNumbers");
 const pendingQuotes = require("./pendingQuotes");
 const pushSubscriptions = require("./pushSubscriptions");
@@ -61,6 +62,7 @@ const RUTAS_PUBLICAS = new Set([
   // La app del celular que lee en voz alta (ver vozPedidos.js): no tiene la
   // sesión del panel, entra con su propia llave.
   "/voz/stream",
+  "/voz/ubicacion",
 ]);
 
 app.post("/api/login", (req, res) => {
@@ -108,6 +110,10 @@ app.use((req, res, next) => {
 app.get("/", (req, res) => {
   res.sendFile(path.join(__dirname, "index.html"));
 });
+// El mapa de "Mi asistente" (Leaflet), servido desde acá: no depende de
+// otra página para cargar.
+app.use("/vendor/leaflet", express.static(path.join(__dirname, "node_modules", "leaflet", "dist"), { maxAge: "7d" }));
+
 app.get("/styles.css", (req, res) => {
   res.sendFile(path.join(__dirname, "styles.css"));
 });
@@ -354,6 +360,56 @@ app.get("/voz/stream", (req, res) => {
     return res.status(401).json({ error: "Llave incorrecta. Vuelve a vincular la app desde el panel." });
   }
   vozPedidos.conectar(req, res);
+});
+
+// La app del celular manda acá la ubicación (botón "Compartir mi
+// ubicación"), con la misma llave que usa para leer en voz alta.
+app.post("/voz/ubicacion", (req, res) => {
+  if (!vozPedidos.tokenValido(req.query.t || req.get("X-Llave"))) {
+    return res.status(401).json({ error: "Llave incorrecta. Vuelve a vincular la app desde el panel." });
+  }
+  try {
+    res.json({ ok: true, guardados: asistente.guardarUbicaciones(req.body?.puntos) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ---------- Mi asistente (aprender de Patrick + ubicación) ----------
+function etiquetasSectores() {
+  return Object.fromEntries(sectors.SECTOR_DEFS.map((s) => [s.id, s.label]));
+}
+
+app.get("/api/asistente", (req, res) => {
+  res.json({
+    ...asistente.estado(),
+    ultimaUbicacion: asistente.ultimaUbicacion(),
+    conclusiones: asistente.conclusiones(etiquetasSectores()),
+  });
+});
+
+app.post("/api/asistente/aprender", (req, res) => {
+  res.json(asistente.setAprender(req.body?.activo));
+});
+
+app.post("/api/asistente/revisar", (req, res) => {
+  try {
+    asistente.revisar(req.body?.id, req.body?.estado);
+    res.json({ ok: true, conclusiones: asistente.conclusiones(etiquetasSectores()) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post("/api/asistente/borrar", (req, res) => {
+  if (req.body?.que === "ubicaciones") asistente.borrarUbicaciones();
+  else if (req.body?.que === "aprendido") asistente.borrarAprendido();
+  else return res.status(400).json({ error: "¿Qué borro?" });
+  res.json({ ok: true });
+});
+
+app.get("/api/asistente/recorrido", (req, res) => {
+  res.json(asistente.recorrido(req.query.fecha));
 });
 
 // El instalador de la app (se descarga desde el panel, con la sesión).

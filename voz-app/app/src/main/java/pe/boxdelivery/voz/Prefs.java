@@ -47,4 +47,22 @@ final class Prefs {
     static void setUltimoId(Context c, String id) {
         p(c).edit().putString("ultimoId", id).apply();
     }
+
+    /** "Compartir mi ubicación" prendido (aparte de la voz). */
+    static boolean ubicacion(Context c) {
+        return p(c).getBoolean("ubicacion", false);
+    }
+
+    static void setUbicacion(Context c, boolean valor) {
+        p(c).edit().putBoolean("ubicacion", valor).apply();
+    }
+
+    /** Puntos que no se pudieron mandar (sin internet): se mandan después. */
+    static String ubicacionesPendientes(Context c) {
+        return p(c).getString("ubicacionesPendientes", "[]");
+    }
+
+    static void setUbicacionesPendientes(Context c, String json) {
+        p(c).edit().putString("ubicacionesPendientes", json).apply();
+    }
 }

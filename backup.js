@@ -18,6 +18,7 @@ const ARCHIVOS = [
   "dynamic-keywords-data.json", // keywords agregadas desde el panel
   "number-exceptions-data.json", // frases por sector
   "solo-autorizados.json", // grupos donde solo responden los números autorizados
+  "asistente-data.json", // Mi asistente: lo que aprendió (la ubicación no va)
   "excluded-numbers-data.json", // números ignorados
   "media-triggers-data.json", // grupos de foto / contacto / nota de voz
   "group-delays.json", // delays personalizados por grupo

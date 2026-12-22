@@ -3774,6 +3774,9 @@ document.querySelectorAll(".voz-copiar").forEach((btn) => {
 });
 
 const categoryLoaders = {
+  categoryAsistente: () => {
+    fetchAsistente();
+  },
   categoryKeywords: () => {
     exceptionNumberInput.value = "";
     exceptionKeywordInput.value = "";
@@ -4375,3 +4378,223 @@ closeResumen.addEventListener("click", () => {
   resumenOverlay.classList.add("hidden");
   resumenOverlay.classList.remove("flex");
 });
+
+// ---------- Mi asistente: aprender de ti + ubicación ----------
+const asistenteAprenderBtn = document.getElementById("asistenteAprenderBtn");
+const asistenteAprenderEstado = document.getElementById("asistenteAprenderEstado");
+const asistenteUbicacionEstado = document.getElementById("asistenteUbicacionEstado");
+const asistenteMapaEl = document.getElementById("asistenteMapa");
+const asistenteRecorridoFecha = document.getElementById("asistenteRecorridoFecha");
+const asistenteConclusiones = document.getElementById("asistenteConclusiones");
+const asistenteConclusionesVacio = document.getElementById("asistenteConclusionesVacio");
+let asistenteData = null;
+
+function haceCuanto(ms) {
+  const min = Math.round((Date.now() - ms) / 60000);
+  if (min < 1) return "recién";
+  if (min < 60) return `hace ${min} min`;
+  const h = Math.round(min / 60);
+  if (h < 24) return `hace ${h} h`;
+  return `hace ${Math.round(h / 24)} días`;
+}
+
+async function fetchAsistente() {
+  try {
+    const res = await fetch("/api/asistente");
+    asistenteData = await res.json();
+  } catch (err) {
+    console.error("No se pudo obtener el asistente:", err);
+    return;
+  }
+  pintarAsistente();
+  fetchRecorrido();
+}
+
+function pintarAsistente() {
+  const d = asistenteData || {};
+  asistenteAprenderBtn.textContent = d.aprender ? "Apagar" : "Prender";
+  asistenteAprenderBtn.className = `btn-capsule shrink-0 !py-1.5 !px-4 text-xs ${d.aprender ? "bg-brand-green text-white" : "bg-slate-300 text-slate-700"}`;
+  asistenteAprenderEstado.textContent = d.aprender
+    ? `Aprendiendo desde el ${new Date(d.desdeMs).toLocaleDateString("es-PE", { day: "numeric", month: "short", timeZone: "America/Lima" })} · ${d.anotados} cosas anotadas.`
+    : d.anotados
+      ? `Apagado: no anota nada (guarda lo de antes: ${d.anotados} cosas).`
+      : "Apagado: no anota nada.";
+
+  const u = d.ultimaUbicacion;
+  asistenteUbicacionEstado.textContent = u
+    ? `Última ubicación: ${haceCuanto(u.ms)}${Date.now() - u.ms > 15 * 60000 ? " (¿se apagó en el celular?)" : ""}.`
+    : "Todavía no llega ninguna ubicación. Prende 📍 Compartir mi ubicación en la app del celular.";
+
+  asistenteConclusiones.innerHTML = "";
+  const lista = d.conclusiones || [];
+  asistenteConclusionesVacio.classList.toggle("hidden", lista.length > 0);
+  asistenteConclusionesVacio.textContent = d.aprender
+    ? "Todavía no saqué conclusiones: sigue trabajando normal unos días y vuelve a mirar."
+    : "Prende 🧠 Aprender de mí para que empiece a aprender.";
+  lista.forEach((c) => {
+    const card = elemento("div", `card bg-white flex items-start gap-3 ${c.estado === "ok" ? "border border-brand-green/40" : ""}`);
+    card.appendChild(elemento("span", "text-xl leading-none", c.icono));
+    const cuerpo = elemento("div", "flex-1 min-w-0");
+    cuerpo.appendChild(elemento("p", "text-sm text-slate-700", c.texto));
+    const pie = elemento("p", "text-[11px] text-slate-400 mt-1", `Lo vi ${c.veces} ${c.veces === 1 ? "vez" : "veces"}${c.estado === "ok" ? " · ✓ confirmado por ti" : ""}`);
+    cuerpo.appendChild(pie);
+    if (c.lugar) {
+      const ver = elemento("button", "text-[11px] font-semibold text-brand-green mt-1", "Ver en el mapa");
+      ver.addEventListener("click", () => {
+        asistenteMapaEl.scrollIntoView({ behavior: "smooth", block: "center" });
+        if (mapaAsistente) mapaAsistente.setView([c.lugar.lat, c.lugar.lng], 17);
+      });
+      cuerpo.appendChild(ver);
+    }
+    card.appendChild(cuerpo);
+    const botones = elemento("div", "flex flex-col gap-1 shrink-0");
+    const si = elemento("button", `w-8 h-8 rounded-full text-sm ${c.estado === "ok" ? "bg-brand-green text-white" : "bg-slate-100"}`, "✓");
+    si.title = "Es correcto";
+    si.addEventListener("click", () => revisarConclusion(c.id, c.estado === "ok" ? null : "ok"));
+    const no = elemento("button", "w-8 h-8 rounded-full text-sm bg-slate-100", "✗");
+    no.title = "No es así";
+    no.addEventListener("click", () => revisarConclusion(c.id, "no"));
+    botones.append(si, no);
+    card.appendChild(botones);
+    asistenteConclusiones.appendChild(card);
+  });
+}
+
+async function revisarConclusion(id, estado) {
+  try {
+    const res = await fetch("/api/asistente/revisar", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, estado }),
+    });
+    const data = await res.json();
+    if (asistenteData) asistenteData.conclusiones = data.conclusiones || [];
+    pintarAsistente();
+    pintarMarcadoresAprendidos();
+  } catch (err) {
+    console.error("No se pudo guardar:", err);
+  }
+}
+
+asistenteAprenderBtn.addEventListener("click", async () => {
+  const prender = !asistenteData?.aprender;
+  if (
+    prender &&
+    !confirm("Voy a empezar a anotar cuándo prendes y apagas el bot, qué pedidos marca y, si compartes tu ubicación, por dónde andas.\n\nNo prende ni apaga nada solo. ¿Empiezo?")
+  )
+    return;
+  await fetch("/api/asistente/aprender", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ activo: prender }),
+  }).catch(() => {});
+  fetchAsistente();
+});
+
+document.getElementById("asistenteBorrarAprendidoBtn").addEventListener("click", async () => {
+  if (!confirm("¿Borrar todo lo que aprendió? Empieza de cero (tus ubicaciones no se tocan).")) return;
+  await fetch("/api/asistente/borrar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ que: "aprendido" }) });
+  fetchAsistente();
+});
+
+document.getElementById("asistenteBorrarUbicacionesBtn").addEventListener("click", async () => {
+  if (!confirm("¿Borrar todas tus ubicaciones guardadas? No se puede deshacer.")) return;
+  await fetch("/api/asistente/borrar", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ que: "ubicaciones" }) });
+  fetchAsistente();
+});
+
+// ---------- El mapa (Leaflet + OpenStreetMap, se carga solo al abrir) ----------
+let mapaAsistente = null;
+let capaRecorrido = null;
+let capaAprendidos = null;
+let leafletCargando = null;
+
+function cargarLeaflet() {
+  if (window.L) return Promise.resolve();
+  if (leafletCargando) return leafletCargando;
+  leafletCargando = new Promise((resolve, reject) => {
+    const css = document.createElement("link");
+    css.rel = "stylesheet";
+    css.href = "/vendor/leaflet/leaflet.css";
+    document.head.appendChild(css);
+    const js = document.createElement("script");
+    js.src = "/vendor/leaflet/leaflet.js";
+    js.onload = resolve;
+    js.onerror = () => {
+      leafletCargando = null;
+      reject(new Error("No se pudo cargar el mapa."));
+    };
+    document.head.appendChild(js);
+  });
+  return leafletCargando;
+}
+
+async function asegurarMapa() {
+  await cargarLeaflet();
+  if (mapaAsistente) {
+    setTimeout(() => mapaAsistente.invalidateSize(), 50);
+    return;
+  }
+  mapaAsistente = L.map(asistenteMapaEl, { zoomControl: true }).setView([-14.0678, -75.7286], 14); // Ica
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: "© OpenStreetMap",
+  }).addTo(mapaAsistente);
+  capaRecorrido = L.layerGroup().addTo(mapaAsistente);
+  capaAprendidos = L.layerGroup().addTo(mapaAsistente);
+  setTimeout(() => mapaAsistente.invalidateSize(), 50);
+}
+
+function pintarMarcadoresAprendidos() {
+  if (!capaAprendidos) return;
+  capaAprendidos.clearLayers();
+  (asistenteData?.conclusiones || [])
+    .filter((c) => c.lugar)
+    .forEach((c) => {
+      L.marker([c.lugar.lat, c.lugar.lng], {
+        icon: L.divIcon({ className: "", html: `<div style="font-size:22px;line-height:22px">${c.icono}</div>`, iconSize: [22, 22], iconAnchor: [11, 11] }),
+      })
+        .bindPopup(c.texto)
+        .addTo(capaAprendidos);
+    });
+}
+
+async function fetchRecorrido(fecha) {
+  let r;
+  try {
+    const res = await fetch(`/api/asistente/recorrido${fecha ? `?fecha=${encodeURIComponent(fecha)}` : ""}`);
+    r = await res.json();
+  } catch (err) {
+    console.error("No se pudo obtener el recorrido:", err);
+    return;
+  }
+  asistenteRecorridoFecha.innerHTML = "";
+  (r.fechas || [r.fecha]).forEach((f) => {
+    const opt = elemento("option", "", `Recorrido · ${nombreFecha(f, r.hoy)}`);
+    opt.value = f;
+    asistenteRecorridoFecha.appendChild(opt);
+  });
+  asistenteRecorridoFecha.value = r.fecha;
+
+  try {
+    await asegurarMapa();
+  } catch (err) {
+    asistenteMapaEl.innerHTML = `<p class="p-4 text-xs text-slate-500">${err.message}</p>`;
+    return;
+  }
+  capaRecorrido.clearLayers();
+  pintarMarcadoresAprendidos();
+  const puntos = (r.puntos || []).map((p) => [p.lat, p.lng]);
+  if (puntos.length > 1) L.polyline(puntos, { color: "#16A34A", weight: 4, opacity: 0.8 }).addTo(capaRecorrido);
+  const u = r.fecha === r.hoy && asistenteData?.ultimaUbicacion;
+  const fin = u ? [u.lat, u.lng] : puntos[puntos.length - 1];
+  if (fin) {
+    L.circleMarker(fin, { radius: 9, color: "#fff", weight: 3, fillColor: "#2563EB", fillOpacity: 1 })
+      .bindPopup(u ? `Estás aquí (${haceCuanto(u.ms)})` : "Último punto del día")
+      .addTo(capaRecorrido);
+  }
+  if (puntos.length > 1) mapaAsistente.fitBounds(L.latLngBounds(puntos).pad(0.15));
+  else if (fin) mapaAsistente.setView(fin, 16);
+}
+
+asistenteRecorridoFecha.addEventListener("change", () => fetchRecorrido(asistenteRecorridoFecha.value));
