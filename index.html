@@ -82,6 +82,7 @@
       <nav class="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
         <a href="#" id="historyLink" class="drawer-link"><i class="fa-regular fa-clipboard w-5 text-brand-green"></i> Historial <span id="historyCount" class="text-slate-400 ml-auto">(0)</span></a>
         <a href="#" id="resumenLink" class="drawer-link"><i class="fa-solid fa-chart-column w-5 text-brand-green"></i> Resumen del día</a>
+        <a href="#" id="openCategoryAsistente" class="drawer-link"><i class="fa-solid fa-brain w-5 text-brand-green"></i> Mi asistente</a>
         <a href="#" id="openCategoryKeywords" class="drawer-link"><i class="fa-solid fa-key w-5 text-brand-green"></i> Palabras clave</a>
         <a href="#" id="openCategoryExcluded" class="drawer-link"><i class="fa-solid fa-user-slash w-5 text-brand-green"></i> Números ignorados</a>
         <a href="#" id="openCategoryMedia" class="drawer-link"><i class="fa-solid fa-microphone w-5 text-brand-green"></i> Pedidos sin texto</a>
@@ -127,6 +128,56 @@
         <div id="resumenLista" class="space-y-3"></div>
         <p id="resumenVacio" class="hidden text-center text-sm text-slate-400 py-6">Ese día el bot no marcó ningún pedido.</p>
         <p class="text-xs text-slate-400">Cuenta cada "Voy" que mandó el bot. Se guarda un mes.</p>
+      </div>
+    </div>
+
+    <!-- Categoría: 🧠 Mi asistente (aprender de ti + ubicación) -->
+    <div id="categoryAsistente" class="fixed inset-0 bg-brand-bg z-50 hidden flex-col">
+      <div class="flex items-center justify-between px-5 py-4 border-b border-slate-100 bg-white">
+        <span class="font-bold text-slate-900">🧠 Mi asistente</span>
+        <button class="category-close-btn w-9 h-9 rounded-xl flex items-center justify-center hover:bg-slate-100 active:scale-90 transition-all">
+          <i class="fa-solid fa-xmark text-lg text-slate-500"></i>
+        </button>
+      </div>
+      <div class="flex-1 overflow-y-auto px-5 py-5 space-y-6">
+
+        <section class="card bg-white">
+          <div class="flex items-center justify-between gap-3">
+            <div class="min-w-0">
+              <p class="text-[15px] font-bold text-slate-800">🧠 Aprender de mí</p>
+              <p id="asistenteAprenderEstado" class="text-xs text-slate-500 mt-0.5">Apagado: no anota nada.</p>
+            </div>
+            <button id="asistenteAprenderBtn" class="btn-capsule bg-slate-300 text-slate-700 shrink-0 !py-1.5 !px-4 text-xs">Prender</button>
+          </div>
+          <p class="text-xs text-slate-400 mt-3">
+            Prendido, anota cuándo prendes y apagas el bot, qué pedidos marca y de dónde son, y (si compartes tu
+            ubicación) por dónde andas. Con eso saca conclusiones y te las muestra abajo. <b>No prende ni apaga nada solo.</b>
+          </p>
+        </section>
+
+        <section>
+          <p class="eyebrow text-brand-green"><i class="fa-solid fa-location-dot"></i> TU UBICACIÓN</p>
+          <p id="asistenteUbicacionEstado" class="text-xs text-slate-500 mt-1 mb-2">Cargando…</p>
+          <div id="asistenteMapa" class="w-full h-72 rounded-2xl overflow-hidden border border-slate-200 bg-slate-100"></div>
+          <select id="asistenteRecorridoFecha" class="w-full mt-2 bg-white rounded-xl px-3 py-2.5 text-sm border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-green/40"></select>
+          <p class="text-xs text-slate-400 mt-2">
+            Se prende en la app del celular: <b>📍 Compartir mi ubicación</b>. Se guarda solo en tu servidor y se borra sola a los 30 días.
+          </p>
+        </section>
+
+        <section>
+          <p class="eyebrow text-violet-600"><i class="fa-solid fa-lightbulb"></i> LO QUE APRENDÍ DE TI</p>
+          <p class="text-xs text-slate-400 mt-1 mb-3">
+            ✓ si es correcto, ✗ si no es así (deja de mostrarla). Necesita ver algo varias veces antes de concluirlo.
+          </p>
+          <div id="asistenteConclusiones" class="space-y-2"></div>
+          <p id="asistenteConclusionesVacio" class="hidden text-xs text-slate-400"></p>
+        </section>
+
+        <section class="space-y-2">
+          <button id="asistenteBorrarAprendidoBtn" class="w-full rounded-xl px-4 py-2.5 text-sm font-semibold bg-white border border-slate-200 text-brand-red active:scale-95 transition-all">🗑️ Borrar todo lo aprendido</button>
+          <button id="asistenteBorrarUbicacionesBtn" class="w-full rounded-xl px-4 py-2.5 text-sm font-semibold bg-white border border-slate-200 text-brand-red active:scale-95 transition-all">🗑️ Borrar mis ubicaciones guardadas</button>
+        </section>
       </div>
     </div>
 
