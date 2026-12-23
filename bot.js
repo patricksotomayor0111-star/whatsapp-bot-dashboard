@@ -1264,13 +1264,38 @@ function esMensajeViejo(msg) {
 // bot apagado podía llegar segundos después de activarlo y marcarse.
 let activadoEnMs = 0;
 
+// Prendido/apagado se guarda en disco. Antes vivía solo en memoria: cada
+// reinicio (cada cambio que se sube, o si Railway lo reinicia) lo dejaba
+// APAGADO sin avisar, y el bot dejaba de marcar aunque Patrick lo había
+// prendido (pasó el 22/12 a las 6:29 pm). Al volver, sigue como estaba; los
+// mensajes escritos mientras estaba caído no se marcan (ver
+// esAnteriorALaActivacion), igual que al prenderlo a mano.
+const ESTADO_BOT_PATH = dataPath("bot-activo.json");
+function guardarEstadoBot() {
+  try {
+    fs.writeFileSync(ESTADO_BOT_PATH, JSON.stringify({ active: botState.active, ms: Date.now() }));
+  } catch (err) {
+    console.error("No se pudo guardar si el bot está prendido:", err.message);
+  }
+}
+try {
+  const guardado = JSON.parse(fs.readFileSync(ESTADO_BOT_PATH, "utf8"));
+  if (guardado?.active === true) {
+    botState.active = true;
+    activadoEnMs = Date.now();
+    console.log("El bot estaba prendido antes de reiniciarse: sigue prendido.");
+  }
+} catch {}
+
 // origen: "manual" (desde el panel) o "pedido" (se apaga solo tras marcar).
 // Lo usa "Mi asistente" para aprender cuándo trabaja (si está aprendiendo).
 function setBotActivo(valor, origen = "manual") {
   const nuevo = Boolean(valor);
   if (nuevo !== botState.active) asistente.anotar(nuevo ? "prendido" : "apagado", { origen });
   if (nuevo && !botState.active) activadoEnMs = Date.now();
+  const cambio = nuevo !== botState.active;
   botState.active = nuevo;
+  if (cambio) guardarEstadoBot();
   return botState.active;
 }
 
