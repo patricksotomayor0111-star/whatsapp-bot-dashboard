@@ -51,6 +51,7 @@ const prestamos = require("./prestamos");
 const diasLibres = require("./diasLibres");
 const deshacerWhatsapp = require("./deshacerWhatsapp");
 const cuentasMovil = require("./cuentasMovil");
+const busquedaGeneral = require("./busquedaGeneral");
 const rutina = require("./rutina");
 
 // Identificadores propios de la cuenta, para reconocer el chat de
@@ -2238,6 +2239,18 @@ async function procesarMensajes(bot, messages) {
           } catch (err) {
             console.error("Error al responder consulta de precios:", err.message);
           }
+        }
+        continue;
+      }
+
+      // "buscar 50", "buscar ana", "buscar gasolina ayer": lo más parecido
+      // en Registros y en las demás secciones (ver busquedaGeneral.js).
+      const pideBuscar = rawText.match(/^\s*(?:buscar|busca|busco)\s+(.+)$/is);
+      if (pideBuscar) {
+        try {
+          await enviarMensaje(bot, chatId, { text: busquedaGeneral.respuestaWhatsApp(pideBuscar[1]) }, { quoted: msg });
+        } catch (err) {
+          console.error("No se pudo responder la búsqueda:", err.message);
         }
         continue;
       }

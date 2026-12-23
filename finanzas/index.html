@@ -258,8 +258,9 @@
                 <option value="gasto">Gasto</option>
                 <option value="caja">Conteo de caja</option>
               </select>
-              <input id="movFiltroTexto" type="text" placeholder="Buscar por descripción..." class="col-span-2 bg-white rounded-xl px-3 py-2 text-xs border border-slate-200" />
+              <input id="movFiltroTexto" type="search" placeholder="Buscar: 50, ana, gasolina, 40-60, ayer…" class="col-span-2 bg-white rounded-xl px-3 py-2 text-xs border border-slate-200" />
             </div>
+            <p class="text-[11px] text-slate-400 mt-1.5">Un número trae primero el monto exacto y luego los más parecidos. También: "ana 50", "más de 100", "15/12", "diciembre".</p>
           </section>
           <section>
             <div class="flex items-center justify-between gap-2">
@@ -277,7 +278,9 @@
               <button id="movSeleccionMover" class="text-[11px] font-bold text-emerald-700 shrink-0"><i class="fa-solid fa-right-left"></i> Mover</button>
               <button id="movSeleccionBorrar" class="text-[11px] font-bold text-rose-600 shrink-0"><i class="fa-solid fa-trash"></i> Borrar</button>
             </div>
+            <p id="movBusquedaInfo" class="hidden mt-2 text-[11px] font-semibold text-slate-500"></p>
             <div id="movimientosList" class="space-y-1.5 mt-2"></div>
+            <button id="movVerLejanosBtn" class="hidden w-full mt-2 rounded-xl px-4 py-2 text-xs font-semibold bg-slate-100 text-slate-600 active:scale-95 transition-all">Ver más lejanos</button>
             <p id="movimientosEmpty" class="hidden text-center text-xs text-slate-400 py-6">No hay movimientos con esos filtros.</p>
           </section>
           <details>
@@ -298,6 +301,7 @@
         <!-- Tab: Deudas -->
         <div id="financeTabDeudas" class="finance-tab-panel hidden space-y-4">
           <p class="text-xs text-slate-400">Se registran solo escribiendo "menos X Nombre debe" o "X Nombre pago" en el grupo GANANCIAS. No afectan la caja.</p>
+          <input id="debtsBuscar" type="search" placeholder="Buscar: ana, 50…" class="w-full bg-white rounded-xl px-3 py-2 text-sm border border-slate-200" />
           <div id="debtsList" class="space-y-2"></div>
           <p id="debtsEmpty" class="hidden text-center text-xs text-slate-400 py-6">Nadie te debe nada por ahora.</p>
           <details>
@@ -695,6 +699,7 @@
         <div id="financeTabAna" class="finance-tab-panel hidden space-y-4">
           <p class="text-xs text-slate-400">Plata de otras personas que guardas. No entra a tu caja. Se registra escribiendo <b>"50 mamá guardo"</b> (te deja plata) o <b>"menos 20 mamá guardo"</b> (gasta de lo suyo) en tu chat.</p>
 
+          <input id="custodiasBuscar" type="search" placeholder="Buscar: mamá, 200…" class="w-full bg-white rounded-xl px-3 py-2 text-sm border border-slate-200 mb-2" />
           <div id="custodiasList" class="space-y-2"></div>
           <p id="custodiasEmpty" class="hidden text-center text-xs text-slate-400 py-6">Todavía no tienes a nadie. Agrega abajo a quien le guardes plata.</p>
 
@@ -1156,6 +1161,22 @@
       </div>
       <div id="desgloseCuerpo" class="flex-1 overflow-y-auto px-5 py-4 space-y-4"></div>
     </div>
+    <!-- Buscar en todo: un número o palabra en todas las secciones (ver busquedaGeneral.js) -->
+    <button id="openBuscarTodo" type="button" class="hidden" aria-hidden="true"></button>
+    <div id="buscarTodoOverlay" class="fixed inset-0 bg-brand-bg z-50 hidden flex-col">
+      <div class="flex items-center justify-between px-5 py-4 border-b border-slate-100 bg-white">
+        <span class="font-bold text-slate-900">🔍 Buscar en todo</span>
+        <button id="closeBuscarTodo" class="w-9 h-9 rounded-xl flex items-center justify-center hover:bg-slate-100 active:scale-90 transition-all">
+          <i class="fa-solid fa-xmark text-lg text-slate-500"></i>
+        </button>
+      </div>
+      <div class="flex-1 overflow-y-auto px-5 py-4 space-y-3">
+        <input id="buscarTodoInput" type="search" placeholder="50, ana, gasolina ayer, 40-60, diciembre…" class="w-full bg-white rounded-xl px-4 py-3 text-sm border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-green/40" />
+        <p class="text-[11px] text-slate-400">Busca a la vez en Registros, Mis cuentas, Me deben, Custodia y Faltantes. Un número trae primero el monto exacto y luego los más parecidos. También por WhatsApp: escribe <b>buscar 50</b> en el grupo.</p>
+        <div id="buscarTodoResultados" class="space-y-3"></div>
+      </div>
+    </div>
+
     <!-- Mis cuentas: saldos de Yape, bancos y tarjetas, llevados solos con los avisos del celular (ver cuentasMovil.js) -->
     <div id="bancosOverlay" class="fixed inset-0 bg-brand-bg z-50 hidden flex-col">
       <div class="flex items-center justify-between px-5 py-4 border-b border-slate-100 bg-white">
@@ -1185,7 +1206,10 @@
           </div>
           <div id="bancosAddMovForm" class="hidden mt-2"></div>
           <select id="bancosFiltro" class="w-full mt-2 bg-white rounded-xl px-3 py-2 text-sm border border-slate-200"></select>
+          <input id="bancosBuscar" type="search" placeholder="Buscar: 55, izi, plin, ayer, más de 100…" class="w-full mt-2 bg-white rounded-xl px-3 py-2 text-sm border border-slate-200" />
+          <p id="bancosBuscarInfo" class="hidden mt-2 text-[11px] font-semibold text-slate-500"></p>
           <div id="bancosMovs" class="space-y-1.5 mt-2"></div>
+          <button id="bancosVerLejanosBtn" class="hidden w-full mt-2 rounded-xl px-4 py-2 text-xs font-semibold bg-slate-100 text-slate-600 active:scale-95 transition-all">Ver más lejanos</button>
         </section>
         <section class="card bg-white border border-slate-100 py-3">
           <p class="eyebrow text-slate-600"><i class="fa-solid fa-shield-halved"></i> ALERTAS Y CUADRE</p>
@@ -1366,6 +1390,7 @@
   <!-- Barra de secciones, siempre a mano -->
   <nav id="bottomNav" class="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[420px] bg-white/95 backdrop-blur-md border-t border-slate-100 z-40 flex"></nav>
 
+  <script src="buscador.js"></script>
   <script src="script.js"></script>
 </body>
 </html>

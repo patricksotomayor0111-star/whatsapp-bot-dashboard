@@ -1,5 +1,5 @@
-const CACHE_NAME = "finanzas-panel-v1";
-const CORE_ASSETS = ["/", "/styles.css", "/script.js", "/manifest.json", "/icon-192.png", "/icon-512.png"];
+const CACHE_NAME = "finanzas-panel-v2";
+const CORE_ASSETS = ["/", "/styles.css", "/script.js", "/buscador.js", "/manifest.json", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

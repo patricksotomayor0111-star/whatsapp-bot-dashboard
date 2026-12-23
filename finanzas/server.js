@@ -29,6 +29,7 @@ const backup = require("./backup");
 const auth = require("./auth");
 const users = require("./users");
 const cuentasMovil = require("./cuentasMovil");
+const busquedaGeneral = require("./busquedaGeneral");
 const gmailScript = require("./gmailScript");
 const contexto = require("./contexto");
 const chatConfig = require("./chatConfig");
@@ -302,6 +303,10 @@ app.get("/styles.css", (req, res) => {
 });
 app.get("/script.js", (req, res) => {
   res.sendFile(path.join(__dirname, "script.js"));
+});
+// El buscador (el mismo que usa el bot para "buscar" por WhatsApp).
+app.get("/buscador.js", (req, res) => {
+  res.sendFile(path.join(__dirname, "buscador.js"));
 });
 app.get("/manifest.json", (req, res) => {
   // Se arma al vuelo para que refleje el nombre y el logo configurados.
@@ -826,6 +831,15 @@ app.post("/api/cashbox/rebuild-day", (req, res) => {
 // ---------- Asistente financiero: movimientos, deudas, faltantes, cuentas ----------
 // Todo lo que ya se registra solo (por WhatsApp, en el grupo GANANCIAS)
 // también se puede agregar, editar o eliminar a mano desde el panel.
+
+// "Buscar en todo": un número o palabra en todas las secciones (ver busquedaGeneral.js).
+app.get("/api/finance/buscar", (req, res) => {
+  try {
+    res.json(busquedaGeneral.buscarEnTodo(String(req.query.q || "").slice(0, 200), { porSeccion: 8 }));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
 
 app.get("/api/finance/movements", (req, res) => {
   const movimientos = cashbox.getMovimientos().map((m, index) => ({
