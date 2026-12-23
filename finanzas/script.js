@@ -2122,26 +2122,65 @@ if (movSeleccionBtn) {
   movSeleccionBorrar.addEventListener("click", borrarSeleccionados);
 }
 
+// Lo que el buscador lee de cada registro (ver buscador.js).
+function leerRegistro(m) {
+  return { texto: `${m.descripcion || ""} ${tipoLabel(m.tipo)}`, monto: m.monto, fecha: m.fecha, hora: m.hora, tipo: m.tipo };
+}
+
+// Cuánto suman los encontrados: "8 encontrados · gastos S/ 155.10 · ganancias S/ 49.90".
+function textoTotales(t) {
+  const partes = [`${t.cantidad} ${t.cantidad === 1 ? "encontrado" : "encontrados"}`];
+  if (t.gastos) partes.push(`gastos ${formatSoles(t.gastos)}`);
+  if (t.ganancias) partes.push(`ganancias ${formatSoles(t.ganancias)}`);
+  if (t.otros) partes.push(`otros ${formatSoles(t.otros)}`);
+  return partes.join(" · ");
+}
+
+// Cuántos "más lejanos" se ven (el botón suma de a 30). Vuelve a 0 al
+// cambiar lo que se busca.
+let movLejanosVisibles = 0;
+const MOV_LEJANOS_DE_A = 30;
+const movBusquedaInfo = document.getElementById("movBusquedaInfo");
+const movVerLejanosBtn = document.getElementById("movVerLejanosBtn");
+
 function renderMovimientos() {
   const desde = movFiltroDesde.value;
   const hasta = movFiltroHasta.value;
   const tipo = movFiltroTipo.value;
-  const texto = movFiltroTexto.value.trim().toLowerCase();
+  const texto = movFiltroTexto.value.trim();
 
-  const filtrados = movimientosData.filter((m) => {
+  const base = movimientosData.filter((m) => {
     if (desde && m.fecha < desde) return false;
     if (hasta && m.fecha > hasta) return false;
     if (tipo && m.tipo !== tipo) return false;
-    if (texto) {
-      // Tambien por monto: el numero que uno recuerda suele ser la cifra,
-      // no la descripcion. Buscar "345" no encontraba +S/345.45 porque
-      // ese numero no esta en el texto del movimiento.
-      const enTexto = (m.descripcion || "").toLowerCase().includes(texto);
-      const enMonto = String(m.monto).includes(texto);
-      if (!enTexto && !enMonto) return false;
-    }
     return true;
   });
+
+  // Con algo escrito, el buscador decide qué sale y en qué orden: un
+  // número trae primero el monto exacto y después los más parecidos
+  // (antes "50" traía 150, 250, 5000… por fecha). Sin nada, todo, lo más
+  // nuevo primero.
+  const diferencias = new Map();
+  let filtrados;
+  let lejanos = [];
+  if (texto && window.Buscador) {
+    const r = Buscador.buscar(base, texto, { leer: leerRegistro });
+    // Si no hay ninguno parecido, se muestran directo los más cercanos.
+    const cuantosLejanos = r.cercanos.length ? movLejanosVisibles : Math.max(movLejanosVisibles, MOV_LEJANOS_DE_A);
+    const visibles = r.cercanos.concat(r.lejanos.slice(0, cuantosLejanos));
+    if (r.porCercania) visibles.forEach((x) => diferencias.set(x.item, x));
+    filtrados = visibles.map((x) => x.item);
+    lejanos = r.lejanos.slice(cuantosLejanos);
+    movBusquedaInfo.textContent =
+      textoTotales(Buscador.totales(visibles, leerRegistro)) +
+      (r.porCercania ? ` · del más parecido a S/ ${r.consulta.numero} al menos` : "");
+    movBusquedaInfo.classList.remove("hidden");
+  } else {
+    filtrados = base.slice().reverse();
+    movBusquedaInfo.classList.add("hidden");
+  }
+  movVerLejanosBtn.classList.toggle("hidden", lejanos.length === 0);
+  movVerLejanosBtn.textContent = `Ver más lejanos (${lejanos.length})`;
 
   // Lo que quedo en pantalla es lo que "Todos" marca, y de ahi sale si
   // lo marcado son gastos o ganancias.
@@ -2161,8 +2200,6 @@ function renderMovimientos() {
   movimientosEmpty.classList.add("hidden");
 
   filtrados
-    .slice()
-    .reverse()
     .forEach((m) => {
       const row = document.createElement("div");
       row.className = "rounded-lg px-3 py-2 text-xs bg-white border border-slate-100";
@@ -2214,6 +2251,16 @@ function renderMovimientos() {
       linea2.textContent = `${m.fecha} ${m.hora} · ${tipoLabel(m.tipo)}`;
       info.appendChild(linea1);
       info.appendChild(linea2);
+      // Buscando un número: qué tan lejos está del que buscó.
+      const cerca = diferencias.get(m);
+      if (cerca) {
+        const dif = document.createElement("span");
+        dif.className = `inline-block mt-0.5 px-1.5 rounded-full text-[10px] font-bold ${
+          cerca.exacto ? "bg-emerald-100 text-emerald-700" : cerca.porTexto ? "bg-sky-100 text-sky-700" : "bg-slate-100 text-slate-500"
+        }`;
+        dif.textContent = cerca.exacto ? "exacto" : cerca.porTexto ? "en la descripción" : Buscador.textoDiferencia(cerca.dif);
+        info.appendChild(dif);
+      }
 
       // Si mando la foto de la boleta junto con el gasto, se puede ver acá
       // mismo sin salir del panel.
@@ -2334,7 +2381,14 @@ async function fetchMovimientos() {
 }
 
 [movFiltroDesde, movFiltroHasta, movFiltroTipo, movFiltroTexto].forEach((el) => {
-  el.addEventListener("input", renderMovimientos);
+  el.addEventListener("input", () => {
+    movLejanosVisibles = 0;
+    renderMovimientos();
+  });
+});
+movVerLejanosBtn.addEventListener("click", () => {
+  movLejanosVisibles += MOV_LEJANOS_DE_A;
+  renderMovimientos();
 });
 
 addMovimientoBtn.addEventListener("click", async () => {
@@ -2489,10 +2543,26 @@ function renderDebtMovimientos(container, persona) {
   };
 }
 
+// Buscar personas (Me deben, Custodia) por nombre —con errores de dedo— o
+// por saldo parecido. Devuelve la lista en el orden del buscador.
+function filtrarPersonas(lista, q) {
+  if (!q || !window.Buscador) return lista;
+  const r = Buscador.buscar(lista, q, { leer: (p) => ({ texto: p.label, monto: Math.abs(Number(p.saldo) || 0) }) });
+  return (r.cercanos.length ? r.cercanos : r.lejanos).map((x) => x.item);
+}
+
+const debtsBuscar = document.getElementById("debtsBuscar");
+let deudasCache = [];
+debtsBuscar.addEventListener("input", () => renderDebts(deudasCache));
+
 function renderDebts(deudas) {
+  deudasCache = deudas || [];
   debtsList.innerHTML = "";
-  const conSaldo = deudas.filter((d) => d.saldo !== 0);
+  const todasConSaldo = deudas.filter((d) => d.saldo !== 0);
+  debtsBuscar.classList.toggle("hidden", todasConSaldo.length < 2);
+  const conSaldo = filtrarPersonas(todasConSaldo, debtsBuscar.value.trim());
   if (conSaldo.length === 0) {
+    debtsEmpty.textContent = todasConSaldo.length ? "No encontré a nadie con eso." : "Nadie te debe nada por ahora.";
     debtsEmpty.classList.remove("hidden");
     return;
   }
@@ -4668,9 +4738,20 @@ let custodiasCache = [];
 function renderCustodias(personas) {
   custodiasCache = personas || [];
   custodiasList.innerHTML = "";
-  custodiasEmpty.classList.toggle("hidden", personas.length > 0);
+  const custodiasBuscar = document.getElementById("custodiasBuscar");
+  custodiasBuscar.classList.toggle("hidden", custodiasCache.length < 2);
+  if (!custodiasBuscar.dataset.listo) {
+    custodiasBuscar.dataset.listo = "1";
+    custodiasBuscar.addEventListener("input", () => renderCustodias(custodiasCache));
+  }
+  const q = custodiasBuscar.value.trim();
+  const lista = filtrarPersonas(custodiasCache, q);
+  custodiasEmpty.classList.toggle("hidden", lista.length > 0);
+  custodiasEmpty.textContent = custodiasCache.length
+    ? "No encontré a nadie con eso."
+    : "Todavía no tienes a nadie. Agrega abajo a quien le guardes plata.";
 
-  personas.forEach((p) => {
+  lista.forEach((p) => {
     const card = document.createElement("div");
     card.className = "card bg-white py-3";
 
@@ -5382,13 +5463,60 @@ function etiquetaOrigenB(m) {
   return partes.join(" · ");
 }
 
+// Buscar en los movimientos de las cuentas: el mismo buscador de Registros
+// ("55" encuentra el IZI S/ 55 aunque no recuerdes el nombre).
+const bancosBuscar = document.getElementById("bancosBuscar");
+const bancosBuscarInfo = document.getElementById("bancosBuscarInfo");
+const bancosVerLejanosBtn = document.getElementById("bancosVerLejanosBtn");
+let bancosLejanosVisibles = 0;
+bancosBuscar.addEventListener("input", () => {
+  bancosLejanosVisibles = 0;
+  pintarMovsBancos();
+});
+bancosVerLejanosBtn.addEventListener("click", () => {
+  bancosLejanosVisibles += 30;
+  pintarMovsBancos();
+});
+
+function leerMovBanco(m) {
+  const cuenta = bancosDatos.cuentas.find((c) => c.id === m.cuentaId);
+  return {
+    texto: `${m.descripcion || ""} ${cuenta ? cuenta.nombre : ""} ${m.app || ""} ${m.tipo === "entrada" ? "entrada entro" : m.tipo === "salida" ? "salida salio" : "ajuste"}`,
+    monto: Math.abs(Number(m.monto) || 0),
+    fecha: m.fecha,
+    hora: m.hora,
+    tipo: m.tipo,
+  };
+}
+
 function pintarMovsBancos() {
   const cont = document.getElementById("bancosMovs");
   cont.innerHTML = "";
   const filtro = bancosFiltro.value;
-  const movs = bancosDatos.movimientos.filter((m) => !filtro || m.cuentaId === filtro);
+  let movs = bancosDatos.movimientos.filter((m) => !filtro || m.cuentaId === filtro);
+  const q = bancosBuscar.value.trim();
+  const diferencias = new Map();
+  let lejanos = [];
+  if (q && window.Buscador && movs.length) {
+    const r = Buscador.buscar(movs, q, { leer: leerMovBanco });
+    const cuantos = r.cercanos.length ? bancosLejanosVisibles : Math.max(bancosLejanosVisibles, 30);
+    const visibles = r.cercanos.concat(r.lejanos.slice(0, cuantos));
+    if (r.porCercania) visibles.forEach((x) => diferencias.set(x.item, x));
+    movs = visibles.map((x) => x.item);
+    lejanos = r.lejanos.slice(cuantos);
+    bancosBuscarInfo.textContent =
+      textoTotales(Buscador.totales(visibles, leerMovBanco)).replace("gastos", "salidas").replace("ganancias", "entradas") +
+      (r.porCercania ? ` · del más parecido a S/ ${r.consulta.numero} al menos` : "");
+    bancosBuscarInfo.classList.remove("hidden");
+  } else {
+    bancosBuscarInfo.classList.add("hidden");
+  }
+  bancosVerLejanosBtn.classList.toggle("hidden", lejanos.length === 0);
+  bancosVerLejanosBtn.textContent = `Ver más lejanos (${lejanos.length})`;
   if (!movs.length) {
-    cont.appendChild(elB("p", "text-xs text-slate-400", bancosDatos.cuentas.length ? "Todavía no hay movimientos." : "Primero agrega tus cuentas."));
+    cont.appendChild(
+      elB("p", "text-xs text-slate-400", q ? "No encontré nada con eso." : bancosDatos.cuentas.length ? "Todavía no hay movimientos." : "Primero agrega tus cuentas.")
+    );
     return;
   }
   movs.forEach((m) => {
@@ -5402,6 +5530,16 @@ function pintarMovsBancos() {
     const medio = elB("div", "min-w-0 flex-1");
     medio.appendChild(elB("p", "text-sm text-slate-800 truncate", m.descripcion || (m.tipo === "entrada" ? "Entrada" : m.tipo === "salida" ? "Salida" : "Ajuste")));
     medio.appendChild(elB("p", "text-[11px] text-slate-400 truncate", `${cuenta ? cuenta.nombre : "?"} · ${ddmmB(m.fecha)} ${m.hora || ""} · ${etiquetaOrigenB(m)}`));
+    const cerca = diferencias.get(m);
+    if (cerca) {
+      medio.appendChild(
+        elB(
+          "span",
+          `inline-block px-1.5 rounded-full text-[10px] font-bold ${cerca.exacto ? "bg-emerald-100 text-emerald-700" : cerca.porTexto ? "bg-sky-100 text-sky-700" : "bg-slate-100 text-slate-500"}`,
+          cerca.exacto ? "exacto" : cerca.porTexto ? "en la descripción" : Buscador.textoDiferencia(cerca.dif)
+        )
+      );
+    }
     if (m.antes) {
       fila.classList.add("opacity-60");
       medio.appendChild(elB("p", "text-[11px] text-amber-600", "No mueve el saldo: es de antes de tu saldo inicial (ya está contado ahí)."));
@@ -7717,6 +7855,7 @@ GUIA.push(
 
 // ---------- La pantalla "Todo": el indice de la app ----------
 const DESTINOS = [
+  { icono: "🔍", nombre: "Buscar en todo", que: "Un número o palabra en registros, cuentas, deudas y custodia", overlay: "openBuscarTodo" },
   { icono: "🏠", nombre: "Resumen", que: "Cuánto tienes hoy y tu meta del día", panel: "financeTabResumen" },
   { icono: "📒", nombre: "Movimientos", que: "Todo lo anotado: corregir, borrar, filtrar y buscar", panel: "financeTabMovimientos" },
   { icono: "🧾", nombre: "Anotaciones", que: "Tus conteos de yape, plin y efectivo", panel: "financeTabCuentas" },
@@ -7975,7 +8114,10 @@ function diasEntreLabels(a, b) {
 }
 
 function filtrarMovimientos(rango) {
-  const q = (desgloseBuscar.value || "").trim().toLowerCase();
+  return filtrarMovimientosBuscados(rango);
+}
+
+function filtrarMovimientosBase(rango) {
   return (desgloseDatos.movimientos || []).filter((m) => {
     if (m.tipo !== desgloseConfig.tipo) return false;
     // Si entraste a un rubro, todo lo de esta pantalla es de ese rubro:
@@ -7983,10 +8125,20 @@ function filtrarMovimientos(rango) {
     // nada entrar: seguirías viendo las mismas cifras de todo junto.
     if (desgloseGrupo && claveDeGrupo(m) !== desgloseGrupo) return false;
     if (m.fecha < rango.desde || m.fecha > rango.hasta) return false;
-    if (q && !(m.descripcion || "").toLowerCase().includes(q) && !String(m.monto).includes(q)) return false;
     if (desgloseConfig.filtroExtra && !desgloseConfig.filtroExtra(m)) return false;
     return true;
   });
+}
+
+// Lo mismo, más lo que escribió en el buscador del desglose (el mismo
+// buscador de Registros: "ana", "50" trae los parecidos, "40-60"…).
+function filtrarMovimientosBuscados(rango) {
+  const base = filtrarMovimientosBase(rango);
+  const q = (desgloseBuscar.value || "").trim();
+  if (!q || !window.Buscador) return base;
+  const r = Buscador.buscar(base, q, { leer: leerRegistro });
+  const encontrados = new Set(r.cercanos.map((x) => x.item));
+  return base.filter((m) => encontrados.has(m));
 }
 
 // Los gastos se agrupan por categoria y las ganancias por fuente: es la
@@ -10367,3 +10519,132 @@ if (toggleOscuro) {
   toggleOscuro.addEventListener("click", () => aplicarModoOscuro(!document.body.classList.contains("oscuro")));
 }
 irAPanel("financeTabResumen");
+
+// ---------- Buscar en todo (ver busquedaGeneral.js en el servidor) ----------
+const buscarTodoOverlay = document.getElementById("buscarTodoOverlay");
+const buscarTodoInput = document.getElementById("buscarTodoInput");
+const buscarTodoResultados = document.getElementById("buscarTodoResultados");
+let buscarTodoReloj = null;
+let buscarTodoPedido = 0;
+
+document.getElementById("openBuscarTodo").addEventListener("click", () => {
+  buscarTodoOverlay.classList.remove("hidden");
+  buscarTodoOverlay.classList.add("flex");
+  setTimeout(() => buscarTodoInput.focus(), 50);
+  if (buscarTodoInput.value.trim()) buscarEnTodo();
+});
+document.getElementById("closeBuscarTodo").addEventListener("click", () => {
+  buscarTodoOverlay.classList.add("hidden");
+  buscarTodoOverlay.classList.remove("flex");
+});
+buscarTodoInput.addEventListener("input", () => {
+  clearTimeout(buscarTodoReloj);
+  buscarTodoReloj = setTimeout(buscarEnTodo, 300);
+});
+
+function ddmmFecha(fecha) {
+  const m = String(fecha || "").match(/^\d{4}-(\d{2})-(\d{2})/);
+  return m ? `${m[2]}/${m[1]}` : String(fecha || "");
+}
+
+async function buscarEnTodo() {
+  const q = buscarTodoInput.value.trim();
+  const pedido = ++buscarTodoPedido;
+  if (!q) {
+    buscarTodoResultados.innerHTML = "";
+    return;
+  }
+  let data;
+  try {
+    const res = await fetch(`/api/finance/buscar?q=${encodeURIComponent(q)}`);
+    data = await res.json();
+    if (!res.ok) throw new Error(data.error || "No se pudo buscar.");
+  } catch (err) {
+    if (pedido === buscarTodoPedido) buscarTodoResultados.innerHTML = `<p class="text-xs text-brand-red">${err.message}</p>`;
+    return;
+  }
+  if (pedido !== buscarTodoPedido) return; // ya escribió otra cosa
+  buscarTodoResultados.innerHTML = "";
+  const secciones = data.secciones || [];
+  if (!secciones.length) {
+    buscarTodoResultados.innerHTML = '<p class="text-center text-sm text-slate-400 py-6">No encontré nada con eso.</p>';
+    return;
+  }
+  secciones.forEach((s) => {
+    const card = document.createElement("section");
+    card.className = "card bg-white space-y-1.5";
+    const cab = document.createElement("div");
+    cab.className = "flex items-center justify-between gap-2";
+    const titulo = document.createElement("p");
+    titulo.className = "text-sm font-bold text-slate-800";
+    titulo.textContent = `${s.icono} ${s.nombre}${s.total ? ` · ${s.total}` : ""}`;
+    cab.appendChild(titulo);
+    // Abrir la sección con lo mismo buscado (donde se puede corregir).
+    const abrir = document.createElement("button");
+    abrir.className = "text-[11px] font-bold text-brand-green shrink-0";
+    abrir.textContent = "Abrir ›";
+    abrir.addEventListener("click", () => abrirSeccionBuscada(s.id, q));
+    cab.appendChild(abrir);
+    card.appendChild(cab);
+    if (s.soloLejanos) {
+      const nota = document.createElement("p");
+      nota.className = "text-[11px] text-slate-400";
+      nota.textContent = "No hay iguales: estos son los más cercanos.";
+      card.appendChild(nota);
+    }
+    s.resultados.forEach((f) => {
+      const fila = document.createElement("div");
+      fila.className = "flex items-start justify-between gap-2 py-1 border-t border-slate-50";
+      const izq = document.createElement("div");
+      izq.className = "min-w-0";
+      const t = document.createElement("p");
+      t.className = "text-sm text-slate-700 break-words";
+      t.textContent = f.texto;
+      const d = document.createElement("p");
+      d.className = "text-[11px] text-slate-400";
+      d.textContent = `${ddmmFecha(f.fecha)} ${f.hora || ""}${f.detalle ? ` · ${f.detalle}` : ""}`;
+      izq.append(t, d);
+      if (f.dif !== null && f.dif !== undefined) {
+        const tag = document.createElement("span");
+        tag.className = `inline-block mt-0.5 px-1.5 rounded-full text-[10px] font-bold ${
+          f.exacto ? "bg-emerald-100 text-emerald-700" : f.porTexto ? "bg-sky-100 text-sky-700" : "bg-slate-100 text-slate-500"
+        }`;
+        tag.textContent = f.exacto ? "exacto" : f.porTexto ? "en la descripción" : Buscador.textoDiferencia(f.dif);
+        izq.appendChild(tag);
+      }
+      const monto = document.createElement("span");
+      monto.className = `shrink-0 text-sm font-bold ${f.signo === "+" ? "text-brand-green" : "text-slate-800"}`;
+      monto.textContent = `${f.signo || ""}${formatSoles(f.monto)}`;
+      fila.append(izq, monto);
+      card.appendChild(fila);
+    });
+    buscarTodoResultados.appendChild(card);
+  });
+}
+
+function abrirSeccionBuscada(id, q) {
+  buscarTodoOverlay.classList.add("hidden");
+  buscarTodoOverlay.classList.remove("flex");
+  if (id === "registros") {
+    irAPanel("financeTabMovimientos");
+    movFiltroDesde.value = "";
+    movFiltroHasta.value = "";
+    movFiltroTipo.value = "";
+    movFiltroTexto.value = q;
+    movLejanosVisibles = 0;
+    renderMovimientos();
+  } else if (id === "cuentas") {
+    document.getElementById("openBancos").click();
+    bancosBuscar.value = q;
+    bancosLejanosVisibles = 0;
+    setTimeout(() => pintarMovsBancos(), 300);
+  } else if (id === "deudas") {
+    irAPanel("financeTabDeudas");
+    debtsBuscar.value = q.replace(/\d+([.,]\d+)?/g, "").trim();
+    renderDebts(deudasCache);
+  } else if (id === "custodia") {
+    irAPanel("financeTabAna");
+  } else if (id === "faltantes") {
+    irAPanel("financeTabFaltantes");
+  }
+}

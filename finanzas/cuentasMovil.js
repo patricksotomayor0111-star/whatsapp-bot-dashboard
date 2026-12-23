@@ -1678,6 +1678,11 @@ function soltarGastosBorrados() {
   if (cambio) save();
 }
 
+// Todos los movimientos (estado() manda solo los últimos 300): para buscar.
+function todosLosMovimientos() {
+  return datos().movimientos;
+}
+
 function estado() {
   releerPorRevisar();
   soltarGastosBorrados();
@@ -1763,6 +1768,7 @@ module.exports = {
   ajustarSaldo,
   procesarAviso,
   releerPorRevisar,
+  todosLosMovimientos,
   editMovimiento,
   removeMovimiento,
   addMovimientoManual,
