@@ -23,7 +23,12 @@ const SEMILLA = [
 const almacen = crearAlmacen("lugares-dinero-data.json", function (parsed) {
   try {
     const lista = Array.isArray(parsed.lugares) && parsed.lugares.length ? parsed.lugares : null;
-    return { lugares: lista || SEMILLA.map((l) => ({ ...l, keywords: l.keywords.slice() })) };
+    return {
+      lugares: lista || SEMILLA.map((l) => ({ ...l, keywords: l.keywords.slice() })),
+      // Lo que corrigió un conteo ("352.13 yape"): se suma al saldo que sale
+      // de los movimientos, sin tocar ganancias ni gastos.
+      ajustes: parsed.ajustes && typeof parsed.ajustes === "object" ? parsed.ajustes : {},
+    };
   } catch (err) {
     return { lugares: SEMILLA.map((l) => ({ ...l, keywords: l.keywords.slice() })) };
   }
@@ -128,13 +133,14 @@ function getSaldos(movimientos) {
 
   const detalle = getAll().map((l) => {
     const a = acumulado.get(l.id) || { entro: 0, salio: 0, cantidad: 0 };
+    const ajuste = Number((datos().ajustes || {})[l.id]) || 0;
     return {
       id: l.id,
       label: l.label,
       esEfectivo: l.esEfectivo,
       entro: +a.entro.toFixed(2),
       salio: +a.salio.toFixed(2),
-      saldo: +(a.entro - a.salio).toFixed(2),
+      saldo: +(a.entro - a.salio + ajuste).toFixed(2),
       movimientos: a.cantidad,
     };
   });
@@ -147,7 +153,30 @@ function getSaldos(movimientos) {
   return { detalle, fueraDelEfectivo: +fuera.toFixed(2) };
 }
 
+// Un conteo dice cuánto hay de verdad en un lugar: se guarda la diferencia
+// como ajuste. Devuelve lo de antes, para poder deshacerlo.
+function fijarSaldo(lugarId, objetivo, movimientos) {
+  if (!datos().lugares.some((l) => l.id === lugarId)) return null;
+  if (!datos().ajustes) datos().ajustes = {};
+  const ajusteAntes = Number(datos().ajustes[lugarId]) || 0;
+  const actual = getSaldos(movimientos).detalle.find((l) => l.id === lugarId);
+  const saldoAntes = actual ? actual.saldo : 0;
+  const ajusteNuevo = Math.round((ajusteAntes + (Number(objetivo) - saldoAntes)) * 100) / 100;
+  datos().ajustes[lugarId] = ajusteNuevo;
+  save();
+  return { lugarId, ajusteAntes, ajusteNuevo, saldoAntes, saldoDespues: Math.round(Number(objetivo) * 100) / 100 };
+}
+
+function restaurarAjuste(lugarId, ajuste) {
+  if (!datos().ajustes) datos().ajustes = {};
+  if (ajuste) datos().ajustes[lugarId] = ajuste;
+  else delete datos().ajustes[lugarId];
+  save();
+}
+
 module.exports = {
+  fijarSaldo,
+  restaurarAjuste,
   getAll,
   addLugar,
   editLugar,

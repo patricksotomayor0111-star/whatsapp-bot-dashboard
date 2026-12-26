@@ -30,6 +30,11 @@ const ARCHIVOS = [
   "query-intents-data.json", // frases de consulta configurables
   "tasks-data.json", // tareas
   "push-data.json", // dispositivos suscritos a notificaciones
+  "conteos-data.json", // tus conteos (efectivo, yape, plin, sip, total)
+  "cuentas-movil-data.json", // Mis cuentas (BCP/Yape, Interbank, SIP...)
+  "lugares-dinero-data.json", // dónde está la plata (efectivo, yape...)
+  "custodias-data.json", // plata que guardas de otros
+  "prestamos-data.json", // lo que debes y te prestaron
 ];
 
 const MARCA = "whatsapp-bot-backup";

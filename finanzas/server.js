@@ -30,6 +30,7 @@ const auth = require("./auth");
 const users = require("./users");
 const cuentasMovil = require("./cuentasMovil");
 const busquedaGeneral = require("./busquedaGeneral");
+const conteos = require("./conteos");
 const gmailScript = require("./gmailScript");
 const contexto = require("./contexto");
 const chatConfig = require("./chatConfig");
@@ -1359,6 +1360,60 @@ app.delete("/api/finance/locales/:id", (req, res) => {
 });
 
 // Cuentas de referencia (Yape/Plin/Sip/Efectivo, editable)
+// ---------- El conteo (ver conteos.js) ----------
+app.get("/api/finance/conteos", (req, res) => {
+  res.json(conteos.estado());
+});
+app.post("/api/finance/conteos", (req, res) => {
+  try {
+    const c = conteos.crearDesdePanel(req.body || {});
+    res.json({ ok: true, conteo: c, texto: conteos.respuesta(c) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+app.put("/api/finance/conteos/:id", (req, res) => {
+  try {
+    const c = conteos.corregir(req.params.id, req.body || {});
+    res.json({ ok: true, conteo: c, texto: conteos.respuesta(c) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+app.post("/api/finance/conteos/:id/deshacer", (req, res) => {
+  try {
+    const r = conteos.deshacer(req.params.id);
+    res.json({ ok: true, avisos: r.avisos });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+app.post("/api/finance/conteos/:id/rehacer", (req, res) => {
+  try {
+    const c = conteos.rehacer(req.params.id);
+    res.json({ ok: true, conteo: c, texto: conteos.respuesta(c) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+app.delete("/api/finance/conteos/:id", (req, res) => {
+  try {
+    res.json({ ok: conteos.borrar(req.params.id) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+app.post("/api/finance/conteos/cuentas/:nombre", (req, res) => {
+  try {
+    res.json({ ok: true, config: conteos.setConfig(req.params.nombre, req.body || {}) });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+app.post("/api/finance/conteos/recordatorio", (req, res) => {
+  res.json({ ok: true, recordatorio: conteos.setRecordatorio(req.body || {}) });
+});
+
 app.get("/api/finance/accounts", (req, res) => {
   res.json({ nombres: referenceAccounts.getNombres() });
 });
@@ -1379,12 +1434,17 @@ app.get("/api/finance/accounts/entries", (req, res) => {
 });
 
 app.post("/api/finance/accounts/entries", (req, res) => {
-  const { cuenta, monto, descripcion } = req.body || {};
+  const { cuenta, monto, descripcion, ultimo, fecha, hora } = req.body || {};
   const montoNum = Number(monto);
-  if (!cuenta || !Number.isFinite(montoNum) || montoNum <= 0) {
+  if (!cuenta || !Number.isFinite(montoNum) || montoNum < 0) {
     return res.status(400).json({ error: "Se requiere 'cuenta' y 'monto' válido." });
   }
-  referenceAccounts.addEntrada(cuenta, montoNum, descripcion);
+  // fecha y hora llegan al deshacer un borrado: vuelve con las suyas.
+  const extra = {};
+  if (ultimo !== undefined && ultimo !== null && Number.isFinite(Number(ultimo))) extra.ultimo = Number(ultimo);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(fecha || ""))) extra.fecha = String(fecha);
+  if (/^\d{2}:\d{2}$/.test(String(hora || ""))) extra.hora = String(hora);
+  referenceAccounts.addEntrada(String(cuenta), montoNum, descripcion, extra);
   res.json({ ok: true });
 });
 

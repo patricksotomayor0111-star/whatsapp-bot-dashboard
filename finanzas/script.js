@@ -3037,28 +3037,710 @@ addShortfallBtn.addEventListener("click", async () => {
   await fetchShortfalls();
 });
 
-// ---------- Finanzas: Cuentas de referencia (Yape/Plin/Sip/Efectivo) ----------
+// ---------- Finanzas: Anotaciones (tus conteos) ----------
+// Lo que mandas como "480 efectivo / 352.13 - 1 yape / ... / total 836.8":
+// cada cuenta con su saldo del último conteo, el total y de quién es, y la
+// lista de conteos para corregir, deshacer o borrar. La lógica está en
+// conteos.js; acá solo se pinta.
 const accountNamesList = document.getElementById("accountNamesList");
 const accountNameInput = document.getElementById("accountNameInput");
 const addAccountNameBtn = document.getElementById("addAccountNameBtn");
 const accountEntriesList = document.getElementById("accountEntriesList");
 const accountEntriesEmpty = document.getElementById("accountEntriesEmpty");
+const conteoTotalCard = document.getElementById("conteoTotalCard");
+const conteoCuentasGrid = document.getElementById("conteoCuentasGrid");
+const conteoDetalle = document.getElementById("conteoDetalle");
+const conteoHistorial = document.getElementById("conteoHistorial");
+const conteoHistorialVacio = document.getElementById("conteoHistorialVacio");
+const conteoNuevoBtn = document.getElementById("conteoNuevoBtn");
+const conteoRecordatorioActivo = document.getElementById("conteoRecordatorioActivo");
+const conteoRecordatorioHora = document.getElementById("conteoRecordatorioHora");
+const conteoSueltasWrap = document.getElementById("conteoSueltasWrap");
+const financeTabCuentasPanel = document.getElementById("financeTabCuentas");
 
+const MESES_CONTEO = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+
+let conteoEstado = null;
+let conteoFirma = "";
+let conteoCuentaAbierta = null;
+let chartConteoInstance = null;
+
+function nodoConteo(tag, clase, texto) {
+  const n = document.createElement(tag);
+  if (clase) n.className = clase;
+  if (texto !== undefined && texto !== null) n.textContent = texto;
+  return n;
+}
+
+function fechaConteo(fecha, hora) {
+  if (!fecha) return "";
+  const [, m, d] = fecha.split("-");
+  return `${Number(d)} ${MESES_CONTEO[Number(m) - 1] || ""}${hora ? " · " + hora : ""}`;
+}
+
+function etiquetaConteo(nombre) {
+  const c = conteoEstado && conteoEstado.cuentas.find((x) => x.nombre === nombre);
+  if (c) return c.etiqueta;
+  const n = String(nombre || "");
+  return n.charAt(0).toUpperCase() + n.slice(1);
+}
+
+function redondeo2(n) {
+  return Math.round(Number(n) * 100) / 100;
+}
+
+// Después de tocar un conteo cambian la caja, Mis cuentas y dónde está tu
+// plata: se refresca todo lo que se ve.
+async function refrescarTrasConteo() {
+  await fetchConteos({ forzar: true });
+  fetchCashboxToday();
+  fetchLugares();
+  fetchAccountNames();
+}
+
+async function pedirConteo(url, opciones) {
+  const res = await fetch(url, opciones);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "No se pudo.");
+  return data;
+}
+
+function avisoDeConteo(c, prefijo) {
+  if (!c) return prefijo;
+  if (c.soloRegistro) return "Corregí solo el registro: no es el último de hoy, la caja no se movió.";
+  if (c.caja && Math.abs(c.caja.diferencia) >= 0.01) {
+    return `${prefijo} Caja: ${formatSoles(c.caja.antes)} → ${formatSoles(c.caja.despues)}.`;
+  }
+  if (c.caja) return `${prefijo} Tu caja cuadra.`;
+  return `${prefijo} (sin total: la caja no se tocó)`;
+}
+
+async function deshacerConteoPanel(id, { preguntar = true } = {}) {
+  if (preguntar && !confirm("¿Deshacer este conteo? La caja, Mis cuentas y dónde está tu plata vuelven a como estaban.")) return;
+  try {
+    const r = await pedirConteo(`/api/finance/conteos/${encodeURIComponent(id)}/deshacer`, { method: "POST" });
+    await refrescarTrasConteo();
+    mostrarAviso((r.avisos && r.avisos.length ? "Deshecho, pero " + r.avisos.join("; ") : "Conteo deshecho."), {
+      label: "Rehacer",
+      hacer: () => rehacerConteoPanel(id),
+    });
+  } catch (err) {
+    mostrarAviso("No se pudo deshacer: " + err.message);
+  }
+}
+
+async function rehacerConteoPanel(id) {
+  try {
+    const r = await pedirConteo(`/api/finance/conteos/${encodeURIComponent(id)}/rehacer`, { method: "POST" });
+    await refrescarTrasConteo();
+    mostrarAviso(avisoDeConteo(r.conteo, "Conteo aplicado otra vez."), {
+      label: "Deshacer",
+      hacer: () => deshacerConteoPanel(r.conteo.id, { preguntar: false }),
+    });
+  } catch (err) {
+    mostrarAviso("No se pudo rehacer: " + err.message);
+  }
+}
+
+async function borrarConteoPanel(c) {
+  const texto = c.deshecho
+    ? "¿Borrar este conteo de la lista? Ya estaba deshecho: no cambia nada más."
+    : "¿Borrar este conteo? Primero se deshace (la caja y tus cuentas vuelven) y luego desaparece de la lista.";
+  if (!confirm(texto)) return;
+  try {
+    await pedirConteo(`/api/finance/conteos/${encodeURIComponent(c.id)}`, { method: "DELETE" });
+    await refrescarTrasConteo();
+    mostrarAviso("Conteo borrado.");
+  } catch (err) {
+    mostrarAviso("No se pudo borrar: " + err.message);
+  }
+}
+
+// La hoja para escribir (o corregir) un conteo: una fila por cuenta, con
+// el saldo y el último movimiento, y la suma en vivo.
+function abrirHojaConteo({ titulo, conteo, alGuardar }) {
+  cerrarHojaSimple();
+  const cuentas = (conteoEstado && conteoEstado.cuentas) || [];
+  const previas = new Map(((conteo && conteo.lineas) || []).map((l) => [l.cuenta, l]));
+  const nombres = cuentas.map((c) => c.nombre);
+  for (const l of previas.keys()) if (!nombres.includes(l)) nombres.push(l);
+
+  const cont = nodoConteo("div", "fixed inset-0 z-[60] flex items-end justify-center");
+  const fondo = nodoConteo("div", "absolute inset-0 bg-slate-900/50");
+  fondo.addEventListener("click", cerrarHojaSimple);
+  const hoja = nodoConteo("div", "relative w-full max-w-[420px] bg-white rounded-t-3xl px-5 pt-3 pb-7 max-h-[88vh] overflow-y-auto");
+  hoja.appendChild(nodoConteo("div", "w-10 h-1 rounded-full bg-slate-200 mx-auto mb-4"));
+  hoja.appendChild(nodoConteo("p", "text-sm font-bold text-slate-800", titulo));
+  hoja.appendChild(nodoConteo("p", "text-[11px] text-slate-400 mb-3", "Deja vacío lo que no contaste. \"Último\" es tu último pago o movimiento (opcional)."));
+
+  const cabecera = nodoConteo("div", "grid grid-cols-[1fr_92px_76px] gap-2 text-[10px] font-semibold text-slate-400 px-1");
+  cabecera.appendChild(nodoConteo("span", "", "CUENTA"));
+  cabecera.appendChild(nodoConteo("span", "", "SALDO"));
+  cabecera.appendChild(nodoConteo("span", "", "ÚLTIMO"));
+  hoja.appendChild(cabecera);
+
+  const claseInput = "w-full bg-white rounded-xl px-2 py-2 text-sm border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-green/40";
+  const filas = [];
+  nombres.forEach((nombre) => {
+    const info = cuentas.find((c) => c.nombre === nombre);
+    const deuda = info ? info.tipo === "deuda" : /credito|crédito|tarjeta/.test(nombre);
+    const fila = nodoConteo("div", "grid grid-cols-[1fr_92px_76px] gap-2 items-center mt-1.5");
+    const etiqueta = nodoConteo("span", "text-xs font-semibold text-slate-700 truncate", etiquetaConteo(nombre) + (deuda ? " (debes)" : ""));
+    const saldo = nodoConteo("input", claseInput);
+    saldo.type = "number";
+    saldo.step = "0.01";
+    saldo.inputMode = "decimal";
+    saldo.setAttribute("data-cuenta", nombre);
+    const ultimo = nodoConteo("input", claseInput);
+    ultimo.type = "number";
+    ultimo.step = "0.01";
+    ultimo.inputMode = "decimal";
+    const previa = previas.get(nombre);
+    if (previa) {
+      saldo.value = previa.saldo;
+      if (previa.ultimo !== null && previa.ultimo !== undefined) ultimo.value = previa.ultimo;
+    }
+    if (nombre === "efectivo") {
+      ultimo.disabled = true;
+      ultimo.placeholder = "—";
+      ultimo.classList.add("bg-slate-50");
+    }
+    fila.appendChild(etiqueta);
+    fila.appendChild(saldo);
+    fila.appendChild(ultimo);
+    hoja.appendChild(fila);
+    filas.push({ nombre, deuda, saldo, ultimo });
+  });
+
+  const totalLabel = nodoConteo("label", "block text-[11px] font-semibold text-slate-400 mt-3", "TOTAL QUE ESCRIBISTE (opcional)");
+  const total = nodoConteo("input", claseInput + " mt-0.5");
+  total.type = "number";
+  total.step = "0.01";
+  total.inputMode = "decimal";
+  if (conteo && conteo.totalEscrito !== null && conteo.totalEscrito !== undefined) total.value = conteo.totalEscrito;
+  totalLabel.appendChild(total);
+  hoja.appendChild(totalLabel);
+
+  const suma = nodoConteo("p", "text-xs text-slate-600 mt-2");
+  function pintarSuma() {
+    let s = redondeo2(filas.filter((f) => !f.deuda && f.saldo.value !== "").reduce((a, f) => a + (parseFloat(f.saldo.value) || 0), 0));
+    // Con total, la cuenta que dejes vacía entra con su último saldo (igual que en el servidor).
+    const conPrevio = total.value !== ""
+      ? filas.filter((f) => !f.deuda && f.saldo.value === "").map((f) => cuentas.find((c) => c.nombre === f.nombre)).filter((c) => c && c.saldo)
+      : [];
+    s = redondeo2(s + conPrevio.reduce((a, c) => a + c.saldo, 0));
+    let texto = `Suma de lo que tienes: ${formatSoles(s)}`;
+    if (conPrevio.length) texto += ` (con el último saldo de ${conPrevio.map((c) => c.etiqueta).join(", ")})`;
+    suma.className = "text-xs text-slate-600 mt-2";
+    if (total.value !== "") {
+      const t = parseFloat(total.value);
+      if (Number.isFinite(t) && Math.abs(t - s) >= 0.01) {
+        texto += ` · no cuadra con tu total (${formatSoles(t)}): se usa la suma`;
+        suma.className = "text-xs text-amber-600 font-semibold mt-2";
+      } else if (Number.isFinite(t)) {
+        texto += " ✓";
+      }
+    }
+    suma.textContent = texto;
+  }
+  filas.forEach((f) => f.saldo.addEventListener("input", pintarSuma));
+  total.addEventListener("input", pintarSuma);
+  pintarSuma();
+  hoja.appendChild(suma);
+  hoja.appendChild(
+    nodoConteo("p", "text-[11px] text-slate-400 mt-1", "Con el total (o con todas tus cuentas) se ajusta la caja a esa suma. Si falta algo, solo se actualizan esas cuentas.")
+  );
+
+  const guardar = nodoConteo("button", "w-full mt-4 rounded-xl px-4 py-3 text-sm font-bold bg-brand-green text-white active:scale-95 transition-all", "Guardar conteo");
+  guardar.addEventListener("click", async () => {
+    const lineas = filas
+      .filter((f) => f.saldo.value !== "" && Number.isFinite(parseFloat(f.saldo.value)))
+      .map((f) => ({
+        cuenta: f.nombre,
+        saldo: parseFloat(f.saldo.value),
+        ultimo: f.ultimo.value !== "" && Number.isFinite(parseFloat(f.ultimo.value)) ? parseFloat(f.ultimo.value) : null,
+      }));
+    if (!lineas.length) {
+      mostrarAviso("Pon al menos un saldo.");
+      return;
+    }
+    const t = total.value !== "" && Number.isFinite(parseFloat(total.value)) ? parseFloat(total.value) : null;
+    guardar.disabled = true;
+    try {
+      await alGuardar({ lineas, totalEscrito: t });
+      cerrarHojaSimple();
+    } catch (err) {
+      guardar.disabled = false;
+      mostrarAviso("No se pudo guardar: " + err.message);
+    }
+  });
+  hoja.appendChild(guardar);
+  const cancelar = nodoConteo("button", "w-full mt-2 rounded-xl px-4 py-2.5 text-sm font-semibold bg-slate-100 text-slate-600 active:scale-95 transition-all", "Cancelar");
+  cancelar.addEventListener("click", cerrarHojaSimple);
+  hoja.appendChild(cancelar);
+
+  cont.appendChild(fondo);
+  cont.appendChild(hoja);
+  document.body.appendChild(cont);
+  hojaSimpleNodo = cont;
+  const primero = filas.find((f) => f.saldo.value === "") || filas[0];
+  if (primero && !conteo) setTimeout(() => primero.saldo.focus(), 50);
+}
+
+function nuevoConteoPanel() {
+  abrirHojaConteo({
+    titulo: "Nuevo conteo",
+    conteo: null,
+    alGuardar: async (cuerpo) => {
+      const r = await pedirConteo("/api/finance/conteos", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(cuerpo),
+      });
+      await refrescarTrasConteo();
+      mostrarAviso(avisoDeConteo(r.conteo, "Conteo guardado."), {
+        label: "Deshacer",
+        hacer: () => deshacerConteoPanel(r.conteo.id, { preguntar: false }),
+      });
+    },
+  });
+}
+
+function editarConteoPanel(c) {
+  abrirHojaConteo({
+    titulo: `Corregir el conteo del ${fechaConteo(c.fecha, c.hora)}`,
+    conteo: c,
+    alGuardar: async (cuerpo) => {
+      const r = await pedirConteo(`/api/finance/conteos/${encodeURIComponent(c.id)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(cuerpo),
+      });
+      await refrescarTrasConteo();
+      mostrarAviso(
+        avisoDeConteo(r.conteo, "Conteo corregido."),
+        r.conteo && !r.conteo.soloRegistro ? { label: "Deshacer", hacer: () => deshacerConteoPanel(r.conteo.id, { preguntar: false }) } : undefined
+      );
+    },
+  });
+}
+
+conteoNuevoBtn.addEventListener("click", nuevoConteoPanel);
+
+// ----- Lo que tienes en total y de quién es -----
+function filaConteo(padre, etiqueta, valor, { clase = "text-slate-700", alTocar, nota } = {}) {
+  const fila = nodoConteo(alTocar ? "button" : "div", "w-full flex items-center justify-between gap-2 py-1 text-left");
+  const izq = nodoConteo("span", "text-xs text-slate-500 min-w-0");
+  izq.textContent = etiqueta;
+  if (nota) izq.appendChild(nodoConteo("span", "block text-[10px] text-slate-400", nota));
+  const der = nodoConteo("span", `text-sm font-bold shrink-0 ${clase}`, valor);
+  if (alTocar) {
+    fila.addEventListener("click", alTocar);
+    der.appendChild(nodoConteo("i", "fa-solid fa-chevron-right text-[9px] text-slate-300 ml-1.5"));
+  }
+  fila.appendChild(izq);
+  fila.appendChild(der);
+  padre.appendChild(fila);
+  return fila;
+}
+
+function pintarConteoTotal(d) {
+  conteoTotalCard.innerHTML = "";
+  const titulo = nodoConteo("p", "eyebrow text-brand-green");
+  titulo.innerHTML = '<i class="fa-solid fa-sack-dollar"></i> TOTAL QUE TIENES';
+  conteoTotalCard.appendChild(titulo);
+  conteoTotalCard.appendChild(nodoConteo("p", "text-3xl font-extrabold text-slate-800 mt-1", formatSoles(d.total)));
+  const u = d.ultimo;
+  conteoTotalCard.appendChild(
+    nodoConteo(
+      "p",
+      "text-[11px] text-slate-400",
+      u ? `Suma de tus cuentas, según tu último conteo (${fechaConteo(u.fecha, u.hora)}).` : "Todavía no mandaste un conteo. Toca \"Nuevo conteo\" o mándalo por WhatsApp."
+    )
+  );
+
+  // De quién es: no cambia el total.
+  const q = d.deQuien || { tuyo: d.total, personas: [], prestado: 0 };
+  const bloque = nodoConteo("div", "mt-3 pt-2 border-t border-slate-100");
+  bloque.appendChild(nodoConteo("p", "text-[11px] font-semibold text-slate-400 mb-0.5", "DE QUIÉN ES"));
+  filaConteo(bloque, "Tuyo", formatSoles(q.tuyo), { clase: q.tuyo < 0 ? "text-rose-600" : "text-brand-green" });
+  (q.personas || []).forEach((p) =>
+    filaConteo(bloque, `De ${p.nombre}`, formatSoles(p.monto), { clase: "text-indigo-600", alTocar: () => irAPanel("financeTabAna"), nota: "lo que le guardas (Custodia)" })
+  );
+  if (q.prestado) {
+    filaConteo(bloque, "Prestado del banco", formatSoles(q.prestado), {
+      clase: "text-amber-600",
+      alTocar: () => irAPanel("financeTabPrestamos"),
+      nota: "lo que debes devolver (Lo que debo)",
+    });
+  }
+  bloque.appendChild(nodoConteo("p", "text-[10px] text-slate-400 mt-0.5", "Solo te dice de quién es cada parte; el total no cambia."));
+  conteoTotalCard.appendChild(bloque);
+
+  // Comparación con lo que MORA espera.
+  const cmp = nodoConteo("div", "mt-3 pt-2 border-t border-slate-100");
+  cmp.appendChild(nodoConteo("p", "text-[11px] font-semibold text-slate-400 mb-0.5", "COMPARADO CON MORA"));
+  filaConteo(cmp, "Lo que MORA espera ahora", formatSoles(d.esperadoAhora), {
+    alTocar: () => mostrarAviso("Es tu caja de hoy: con lo que empezaste, más lo que ganaste, menos lo que gastaste."),
+    nota: "tu caja de hoy",
+  });
+  const hoy = new Date(Date.now() - 5 * 3600000).toISOString().slice(0, 10);
+  if (u && u.completo && u.fecha === hoy) {
+    const dif = redondeo2(d.esperadoAhora - u.suma);
+    cmp.appendChild(
+      nodoConteo(
+        "p",
+        "text-xs mt-1 " + (Math.abs(dif) < 0.01 ? "text-brand-green" : "text-slate-600"),
+        Math.abs(dif) < 0.01
+          ? "✓ Cuadra con tu último conteo."
+          : `Desde tu conteo (${formatSoles(u.suma)}) anotaste ${dif > 0 ? "+" : "−"}${formatSoles(Math.abs(dif))} en movimientos.`
+      )
+    );
+  } else {
+    cmp.appendChild(nodoConteo("p", "text-xs mt-1 text-slate-500", "Manda tu conteo de hoy con el total para cuadrar la caja."));
+  }
+  if (u && u.caja && Math.abs(u.caja.diferencia) >= 0.01) {
+    cmp.appendChild(
+      nodoConteo(
+        "p",
+        "text-xs mt-1 text-slate-600",
+        `En ese conteo tu caja pasó de ${formatSoles(u.caja.antes)} a ${formatSoles(u.caja.despues)} (${u.caja.diferencia > 0 ? "sobraban" : "faltaban"} ${formatSoles(Math.abs(u.caja.diferencia))}).`
+      )
+    );
+  }
+  conteoTotalCard.appendChild(cmp);
+}
+
+// ----- Una tarjeta por cuenta -----
+function pintarConteoCuentas(d) {
+  conteoCuentasGrid.innerHTML = "";
+  if (!d.cuentas.length) {
+    conteoCuentasGrid.appendChild(nodoConteo("p", "col-span-2 text-center text-xs text-slate-400 py-4", "No hay cuentas. Agrégalas abajo, en Cuentas."));
+    return;
+  }
+  d.cuentas.forEach((c) => {
+    const abierta = conteoCuentaAbierta === c.nombre;
+    const deuda = c.tipo === "deuda";
+    const b = nodoConteo(
+      "button",
+      `text-left rounded-2xl px-3 py-2.5 border active:scale-95 transition-all ${abierta ? "border-orange-400 bg-orange-50" : "border-slate-200 bg-white"}`
+    );
+    b.setAttribute("data-cuenta", c.nombre);
+    b.appendChild(nodoConteo("p", "text-[11px] font-semibold text-slate-500 truncate", c.etiqueta));
+    b.appendChild(
+      nodoConteo("p", `text-base font-bold ${deuda ? "text-rose-600" : "text-slate-800"}`, c.saldo === null ? "—" : (deuda ? "debes " : "") + formatSoles(c.saldo))
+    );
+    if (c.cambio !== null && c.cambio !== 0) {
+      const bueno = deuda ? c.cambio < 0 : c.cambio > 0;
+      b.appendChild(
+        nodoConteo("p", `text-[11px] font-semibold ${bueno ? "text-brand-green" : "text-rose-500"}`, `${c.cambio > 0 ? "▲ +" : "▼ −"}${formatSoles(Math.abs(c.cambio))} vs. anterior`)
+      );
+    }
+    b.appendChild(nodoConteo("p", "text-[10px] text-slate-400 truncate", c.fecha ? fechaConteo(c.fecha) : "sin conteo"));
+    if (c.cuentaMovilNombre) b.appendChild(nodoConteo("p", "text-[10px] text-slate-400 truncate", "→ " + c.cuentaMovilNombre));
+    b.addEventListener("click", () => {
+      conteoCuentaAbierta = abierta ? null : c.nombre;
+      pintarConteoCuentas(conteoEstado);
+      pintarConteoDetalle();
+      if (conteoCuentaAbierta) conteoDetalle.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    conteoCuentasGrid.appendChild(b);
+  });
+}
+
+function botonConteo(icono, texto, clase, alTocar) {
+  const b = nodoConteo("button", `inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold active:scale-95 transition-all ${clase}`);
+  b.innerHTML = `<i class="fa-solid ${icono}"></i>`;
+  b.appendChild(document.createTextNode(texto));
+  b.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    alTocar();
+  });
+  return b;
+}
+
+// ----- Lo de una sola cuenta -----
+function pintarConteoDetalle() {
+  const d = conteoEstado;
+  const c = d && conteoCuentaAbierta ? d.cuentas.find((x) => x.nombre === conteoCuentaAbierta) : null;
+  if (chartConteoInstance) {
+    chartConteoInstance.destroy();
+    chartConteoInstance = null;
+  }
+  conteoDetalle.innerHTML = "";
+  if (!c) {
+    conteoDetalle.classList.add("hidden");
+    return;
+  }
+  conteoDetalle.classList.remove("hidden");
+  const deuda = c.tipo === "deuda";
+
+  const cab = nodoConteo("div", "flex items-center justify-between gap-2");
+  cab.appendChild(nodoConteo("p", "text-sm font-bold text-slate-800", c.etiqueta));
+  const cerrar = nodoConteo("button", "w-8 h-8 rounded-full bg-slate-100 text-slate-500 flex items-center justify-center");
+  cerrar.innerHTML = '<i class="fa-solid fa-xmark"></i>';
+  cerrar.setAttribute("aria-label", "Cerrar");
+  cerrar.addEventListener("click", () => {
+    conteoCuentaAbierta = null;
+    pintarConteoCuentas(conteoEstado);
+    pintarConteoDetalle();
+  });
+  cab.appendChild(cerrar);
+  conteoDetalle.appendChild(cab);
+  conteoDetalle.appendChild(
+    nodoConteo(
+      "p",
+      `text-2xl font-extrabold ${deuda ? "text-rose-600" : "text-slate-800"}`,
+      c.saldo === null ? "Sin conteo todavía" : (deuda ? "Debes " : "") + formatSoles(c.saldo)
+    )
+  );
+
+  // Cómo fue cambiando.
+  if (c.historia.length >= 2 && typeof Chart !== "undefined") {
+    const caja = nodoConteo("div", "mt-2");
+    caja.style.height = "150px";
+    const canvas = document.createElement("canvas");
+    caja.appendChild(canvas);
+    conteoDetalle.appendChild(caja);
+    chartConteoInstance = new Chart(canvas, {
+      type: "line",
+      data: {
+        labels: c.historia.map((h) => fechaConteo(h.fecha, h.hora)),
+        datasets: [
+          {
+            label: c.etiqueta,
+            data: c.historia.map((h) => h.saldo),
+            borderColor: deuda ? "#E11D48" : "#F97316",
+            backgroundColor: deuda ? "rgba(225, 29, 72, 0.12)" : "rgba(249, 115, 22, 0.12)",
+            fill: true,
+            tension: 0.3,
+            pointRadius: 3,
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        scales: { x: { ticks: { font: { size: 9 }, maxRotation: 0, autoSkip: true } }, y: { ticks: { font: { size: 9 } } } },
+        plugins: { legend: { display: false } },
+      },
+    });
+  } else {
+    conteoDetalle.appendChild(nodoConteo("p", "text-[11px] text-slate-400 mt-1", "Con dos conteos o más verás aquí cómo va cambiando."));
+  }
+
+  // Dónde se actualiza sola.
+  const donde = nodoConteo("div", "mt-3 pt-2 border-t border-slate-100");
+  donde.appendChild(nodoConteo("p", "text-[11px] font-semibold text-slate-400 mb-0.5", "CON CADA CONTEO SE ACTUALIZA"));
+  filaConteo(donde, "Mis cuentas", c.cuentaMovilNombre || "no", {
+    alTocar: c.cuentaMovilNombre
+      ? () => {
+          const b = document.getElementById("openBancos");
+          if (b) b.click();
+        }
+      : null,
+  });
+  filaConteo(donde, "Dónde está tu plata", c.lugarNombre || (c.nombre === "efectivo" ? "es lo que queda" : "no"), {
+    alTocar: () => irAPanel("financeTabResumen"),
+  });
+  filaConteo(donde, "Total y caja", deuda ? "no suma (es deuda)" : "sí suma");
+  conteoDetalle.appendChild(donde);
+
+  // Sus anotaciones (solo las suyas).
+  const lista = nodoConteo("div", "mt-3 pt-2 border-t border-slate-100 space-y-1.5");
+  lista.appendChild(nodoConteo("p", "text-[11px] font-semibold text-slate-400", `ANOTACIONES DE ${c.etiqueta.toUpperCase()} (${c.anotaciones.length})`));
+  if (!c.anotaciones.length) lista.appendChild(nodoConteo("p", "text-xs text-slate-400 py-2", "Sin anotaciones todavía."));
+  c.anotaciones.slice(0, 80).forEach((e) => {
+    const conteo = e.conteoId ? d.conteos.find((x) => x.id === e.conteoId) : null;
+    const row = nodoConteo("div", "rounded-lg px-3 py-2 text-xs bg-slate-50 border border-slate-100");
+    const arriba = nodoConteo("div", "flex items-center justify-between gap-2");
+    const txt = nodoConteo("p", "font-semibold text-slate-800", (deuda ? "debes " : "") + formatSoles(e.monto));
+    if (e.ultimo !== undefined && e.ultimo !== null) txt.appendChild(nodoConteo("span", "font-normal text-slate-500", ` · último ${formatSoles(e.ultimo)}`));
+    arriba.appendChild(txt);
+    arriba.appendChild(nodoConteo("span", "text-[10px] text-slate-400 shrink-0", fechaConteo(e.fecha, e.hora)));
+    row.appendChild(arriba);
+    if (!conteo && e.descripcion) row.appendChild(nodoConteo("p", "text-[11px] text-slate-500 truncate", e.descripcion));
+    const acciones = nodoConteo("div", "flex flex-wrap gap-1 mt-1.5");
+    if (conteo) {
+      row.appendChild(nodoConteo("p", "text-[10px] text-slate-400", "De un conteo: se corrige el conteo entero."));
+      acciones.appendChild(botonConteo("fa-pen", "Editar", "bg-white border border-slate-200 text-slate-600", () => editarConteoPanel(conteo)));
+      acciones.appendChild(botonConteo("fa-rotate-left", "Deshacer", "bg-white border border-slate-200 text-slate-600", () => deshacerConteoPanel(conteo.id)));
+    } else {
+      acciones.appendChild(botonConteo("fa-pen", "Editar", "bg-white border border-slate-200 text-slate-600", () => editarAnotacionSuelta(e)));
+      acciones.appendChild(botonConteo("fa-trash", "Borrar", "bg-white border border-rose-200 text-rose-600", () => borrarAnotacionSuelta(e)));
+    }
+    row.appendChild(acciones);
+    lista.appendChild(row);
+  });
+  conteoDetalle.appendChild(lista);
+
+  // Ajustes de esta cuenta.
+  const aj = nodoConteo("details", "mt-3 pt-2 border-t border-slate-100");
+  aj.appendChild(nodoConteo("summary", "text-xs font-semibold text-slate-500 cursor-pointer", "Ajustes de esta cuenta"));
+  const claseSel = "w-full mt-0.5 bg-white rounded-xl px-3 py-2 text-xs border border-slate-200";
+  function selector(etiqueta, campo, opciones, valor) {
+    const label = nodoConteo("label", "block text-[11px] font-semibold text-slate-400 mt-2", etiqueta);
+    const sel = nodoConteo("select", claseSel);
+    opciones.forEach((o) => {
+      const op = nodoConteo("option", "", o.label);
+      op.value = o.valor;
+      if (String(o.valor) === String(valor)) op.selected = true;
+      sel.appendChild(op);
+    });
+    sel.addEventListener("change", async () => {
+      try {
+        await pedirConteo(`/api/finance/conteos/cuentas/${encodeURIComponent(c.nombre)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ [campo]: sel.value }),
+        });
+        await fetchConteos({ forzar: true });
+        mostrarAviso("Guardado. Se usa desde tu próximo conteo.");
+      } catch (err) {
+        mostrarAviso("No se pudo guardar: " + err.message);
+      }
+    });
+    label.appendChild(sel);
+    aj.appendChild(label);
+  }
+  selector(
+    "QUÉ ES",
+    "tipo",
+    [
+      { valor: "dinero", label: "Plata que tienes (suma al total)" },
+      { valor: "deuda", label: "Deuda, como una tarjeta de crédito (no suma)" },
+    ],
+    c.tipo
+  );
+  const opc = d.opciones || { cuentasMovil: [], lugares: [] };
+  selector(
+    "EN MIS CUENTAS ACTUALIZA",
+    "cuentaMovil",
+    [
+      { valor: "auto", label: `Automático${c.cuentaMovil === "auto" ? ` (${c.cuentaMovilNombre || "ninguna"})` : ""}` },
+      ...opc.cuentasMovil.map((x) => ({ valor: x.id, label: x.nombre })),
+      { valor: "ninguna", label: "Ninguna" },
+    ],
+    c.cuentaMovil
+  );
+  selector(
+    "EN DÓNDE ESTÁ TU PLATA ACTUALIZA",
+    "lugar",
+    [
+      { valor: "auto", label: `Automático${c.lugar === "auto" ? ` (${c.lugarNombre || "ninguno"})` : ""}` },
+      ...opc.lugares.map((x) => ({ valor: x.id, label: x.nombre })),
+      { valor: "ninguno", label: "Ninguno" },
+    ],
+    c.lugar
+  );
+  const quitar = nodoConteo("button", "w-full mt-3 rounded-xl px-3 py-2 text-xs font-semibold bg-rose-50 text-rose-600 active:scale-95 transition-all", `Quitar la cuenta ${c.etiqueta}`);
+  quitar.addEventListener("click", () => quitarCuentaConteo(c.nombre));
+  aj.appendChild(quitar);
+  conteoDetalle.appendChild(aj);
+}
+
+async function quitarCuentaConteo(nombre) {
+  if (!confirm(`¿Quitar la cuenta "${etiquetaConteo(nombre)}"? Sus anotaciones no se borran: quedan en "Otras notas".`)) return;
+  await fetch(`/api/finance/accounts/${encodeURIComponent(nombre)}`, { method: "DELETE" });
+  if (conteoCuentaAbierta === nombre) conteoCuentaAbierta = null;
+  await fetchAccountNames();
+  await fetchConteos({ forzar: true });
+  mostrarAviso("Cuenta quitada.", {
+    label: "Deshacer",
+    hacer: async () => {
+      await fetch("/api/finance/accounts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ nombre }),
+      });
+      await fetchAccountNames();
+      await fetchConteos({ forzar: true });
+    },
+  });
+}
+
+// ----- Los conteos que mandaste -----
+function pintarConteoHistorial(d) {
+  conteoHistorial.innerHTML = "";
+  const lista = d.conteos || [];
+  conteoHistorialVacio.classList.toggle("hidden", lista.length > 0);
+  lista.forEach((c) => {
+    const row = nodoConteo("div", `rounded-xl px-3 py-2 text-xs border ${c.deshecho ? "bg-slate-50 border-slate-100 opacity-70" : "bg-white border-slate-100"}`);
+    row.setAttribute("data-conteo", c.id);
+    const arriba = nodoConteo("div", "flex items-center justify-between gap-2");
+    const izq = nodoConteo("p", "font-semibold text-slate-700", fechaConteo(c.fecha, c.hora));
+    izq.appendChild(nodoConteo("span", "ml-1.5 rounded-full px-1.5 py-0.5 text-[9px] bg-slate-100 text-slate-500", c.origen === "panel" ? "panel" : "WhatsApp"));
+    if (c.deshecho) izq.appendChild(nodoConteo("span", "ml-1 rounded-full px-1.5 py-0.5 text-[9px] bg-amber-100 text-amber-700", "deshecho"));
+    if (c.soloRegistro) izq.appendChild(nodoConteo("span", "ml-1 rounded-full px-1.5 py-0.5 text-[9px] bg-sky-100 text-sky-700", "corregido"));
+    arriba.appendChild(izq);
+    arriba.appendChild(nodoConteo("span", `font-bold shrink-0 ${c.deshecho ? "text-slate-400 line-through" : "text-slate-800"}`, c.completo ? formatSoles(c.suma) : "parcial"));
+    row.appendChild(arriba);
+    row.appendChild(
+      nodoConteo(
+        "p",
+        "text-[11px] text-slate-500 mt-0.5",
+        c.lineas
+          .map((l) => `${etiquetaConteo(l.cuenta)} ${l.tipo === "deuda" ? "debes " : ""}${formatSoles(l.saldo)}${l.ultimo !== null && l.ultimo !== undefined ? ` (últ. ${formatSoles(l.ultimo)})` : ""}`)
+          .join(" · ")
+      )
+    );
+    if (c.caja && !c.deshecho && Math.abs(c.caja.diferencia) >= 0.01) {
+      row.appendChild(
+        nodoConteo(
+          "p",
+          "text-[11px] text-slate-500",
+          `Caja ${formatSoles(c.caja.antes)} → ${formatSoles(c.caja.despues)} (${c.caja.diferencia > 0 ? "sobraban" : "faltaban"} ${formatSoles(Math.abs(c.caja.diferencia))})`
+        )
+      );
+    }
+    if (c.totalEscrito !== null && c.totalEscrito !== undefined && Math.abs(c.totalEscrito - c.suma) >= 0.01) {
+      row.appendChild(nodoConteo("p", "text-[11px] text-amber-600", `Escribiste total ${formatSoles(c.totalEscrito)}; la suma da ${formatSoles(c.suma)}.`));
+    }
+    const acciones = nodoConteo("div", "flex flex-wrap gap-1 mt-1.5");
+    if (c.deshecho) {
+      acciones.appendChild(botonConteo("fa-rotate-right", "Rehacer", "bg-white border border-slate-200 text-slate-600", () => rehacerConteoPanel(c.id)));
+    } else {
+      acciones.appendChild(botonConteo("fa-pen", "Editar", "bg-white border border-slate-200 text-slate-600", () => editarConteoPanel(c)));
+      acciones.appendChild(botonConteo("fa-rotate-left", "Deshacer", "bg-white border border-slate-200 text-slate-600", () => deshacerConteoPanel(c.id)));
+    }
+    acciones.appendChild(botonConteo("fa-trash", "Borrar", "bg-white border border-rose-200 text-rose-600", () => borrarConteoPanel(c)));
+    row.appendChild(acciones);
+    conteoHistorial.appendChild(row);
+  });
+}
+
+// ----- Recordatorio -----
+function pintarRecordatorioConteo(d) {
+  const r = d.recordatorio || { activo: true, hora: "23:00" };
+  if (document.activeElement !== conteoRecordatorioActivo) conteoRecordatorioActivo.checked = Boolean(r.activo);
+  if (document.activeElement !== conteoRecordatorioHora) conteoRecordatorioHora.value = r.hora || "23:00";
+}
+
+async function guardarRecordatorioConteo() {
+  try {
+    await pedirConteo("/api/finance/conteos/recordatorio", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ activo: conteoRecordatorioActivo.checked, hora: conteoRecordatorioHora.value || "23:00" }),
+    });
+    mostrarAviso(conteoRecordatorioActivo.checked ? `Te aviso a las ${conteoRecordatorioHora.value || "23:00"} si no mandaste tu conteo.` : "Recordatorio apagado.");
+  } catch (err) {
+    mostrarAviso("No se pudo guardar: " + err.message);
+  }
+}
+conteoRecordatorioActivo.addEventListener("change", guardarRecordatorioConteo);
+conteoRecordatorioHora.addEventListener("change", guardarRecordatorioConteo);
+
+// ----- Las cuentas (nombres) -----
 function renderAccountNames(nombres) {
   accountNamesList.innerHTML = "";
   nombres.forEach((nombre) => {
-    const chip = document.createElement("div");
-    chip.className = "flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs bg-orange-50 text-orange-700";
-    const label = document.createElement("span");
-    label.textContent = nombre;
-    const removeBtn = document.createElement("button");
+    const chip = nodoConteo("div", "flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs bg-orange-50 text-orange-700");
+    chip.appendChild(nodoConteo("span", "", etiquetaConteo(nombre)));
+    const removeBtn = nodoConteo("button", "opacity-60 hover:opacity-100");
     removeBtn.innerHTML = '<i class="fa-solid fa-xmark text-[10px]"></i>';
-    removeBtn.className = "opacity-60 hover:opacity-100";
-    removeBtn.addEventListener("click", async () => {
-      await fetch(`/api/finance/accounts/${encodeURIComponent(nombre)}`, { method: "DELETE" });
-      await fetchAccountNames();
-    });
-    chip.appendChild(label);
+    removeBtn.setAttribute("aria-label", "Quitar " + nombre);
+    removeBtn.addEventListener("click", () => quitarCuentaConteo(nombre));
     chip.appendChild(removeBtn);
     accountNamesList.appendChild(chip);
   });
@@ -3084,79 +3766,115 @@ addAccountNameBtn.addEventListener("click", async () => {
   });
   accountNameInput.value = "";
   await fetchAccountNames();
+  await fetchConteos({ forzar: true });
+  mostrarAviso(`Cuenta "${nombre}" agregada.`);
 });
+
+// ----- Notas viejas sin cuenta -----
+function editarAnotacionSuelta(e) {
+  abrirHojaSimple({
+    titulo: `Editar anotación (${etiquetaConteo(e.cuenta)})`,
+    campos: [
+      { id: "monto", etiqueta: "Monto", tipo: "numero", valor: e.monto },
+      { id: "ultimo", etiqueta: "Último movimiento (opcional)", tipo: "numero", valor: e.ultimo },
+    ],
+    alGuardar: async (v) => {
+      if (!Number.isFinite(v.monto) || v.monto < 0) {
+        mostrarAviso("Pon un monto válido.");
+        return false;
+      }
+      const cuerpo = { monto: v.monto };
+      cuerpo.ultimo = Number.isFinite(v.ultimo) ? v.ultimo : null;
+      const res = await fetch(`/api/finance/accounts/entries/${e.index}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(cuerpo),
+      });
+      if (!res.ok) throw new Error("no se pudo");
+      await fetchConteos({ forzar: true });
+      mostrarAviso("Anotación guardada.", {
+        label: "Deshacer",
+        hacer: async () => {
+          await fetch(`/api/finance/accounts/entries/${e.index}`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ monto: e.monto, ultimo: e.ultimo === undefined ? null : e.ultimo }),
+          });
+          await fetchConteos({ forzar: true });
+        },
+      });
+    },
+    alEliminar: () => borrarAnotacionSuelta(e),
+    textoEliminar: "Borrar",
+  });
+}
+
+async function borrarAnotacionSuelta(e) {
+  if (!confirm(`¿Borrar la anotación de ${formatSoles(e.monto)} (${etiquetaConteo(e.cuenta)})?`)) return;
+  await fetch(`/api/finance/accounts/entries/${e.index}`, { method: "DELETE" });
+  await fetchConteos({ forzar: true });
+  mostrarAviso("Anotación borrada.", {
+    label: "Deshacer",
+    hacer: async () => {
+      await fetch("/api/finance/accounts/entries", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cuenta: e.cuenta, monto: e.monto, descripcion: e.descripcion, ultimo: e.ultimo, fecha: e.fecha, hora: e.hora }),
+      });
+      await fetchConteos({ forzar: true });
+    },
+  });
+}
 
 function renderAccountEntries(entradas) {
   accountEntriesList.innerHTML = "";
-  if (entradas.length === 0) {
-    accountEntriesEmpty.classList.remove("hidden");
-    return;
-  }
-  accountEntriesEmpty.classList.add("hidden");
-
-  entradas
-    .slice()
-    .reverse()
-    .forEach((e) => {
-      const row = document.createElement("div");
-      row.className = "flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs bg-white border border-slate-100";
-
-      const info = document.createElement("div");
-      info.className = "min-w-0";
-      const linea1 = document.createElement("p");
-      linea1.className = "font-semibold text-slate-800 truncate";
-      linea1.textContent = `${formatSoles(e.monto)} · ${e.cuenta}`;
-      const linea2 = document.createElement("p");
-      linea2.className = "text-slate-400";
-      linea2.textContent = `${e.fecha} ${e.hora}`;
-      info.appendChild(linea1);
-      info.appendChild(linea2);
-
-      const acciones = document.createElement("div");
-      acciones.className = "flex items-center gap-1 shrink-0";
-
-      const editBtn = document.createElement("button");
-      editBtn.innerHTML = '<i class="fa-solid fa-pen text-slate-400"></i>';
-      editBtn.className = "w-7 h-7 flex items-center justify-center";
-      editBtn.addEventListener("click", async () => {
-        const nuevoMontoStr = prompt("Nuevo monto:", e.monto);
-        if (nuevoMontoStr === null) return;
-        const nuevoMonto = parseFloat(nuevoMontoStr);
-        if (!Number.isFinite(nuevoMonto) || nuevoMonto <= 0) return;
-        await fetch(`/api/finance/accounts/entries/${e.index}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ monto: nuevoMonto }),
-        });
-        await fetchAccountEntries();
-      });
-
-      const delBtn = document.createElement("button");
-      delBtn.innerHTML = '<i class="fa-solid fa-trash text-rose-400"></i>';
-      delBtn.className = "w-7 h-7 flex items-center justify-center";
-      delBtn.addEventListener("click", async () => {
-        if (!confirm("¿Eliminar esta nota?")) return;
-        await fetch(`/api/finance/accounts/entries/${e.index}`, { method: "DELETE" });
-        await fetchAccountEntries();
-      });
-
-      acciones.appendChild(editBtn);
-      acciones.appendChild(delBtn);
-      row.appendChild(info);
-      row.appendChild(acciones);
-      accountEntriesList.appendChild(row);
-    });
+  conteoSueltasWrap.classList.toggle("hidden", entradas.length === 0);
+  accountEntriesEmpty.classList.toggle("hidden", entradas.length > 0);
+  entradas.forEach((e) => {
+    const row = nodoConteo("button", "w-full text-left flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs bg-white border border-slate-100");
+    const info = nodoConteo("div", "min-w-0");
+    info.appendChild(nodoConteo("p", "font-semibold text-slate-800 truncate", `${formatSoles(e.monto)} · ${e.cuenta}`));
+    info.appendChild(nodoConteo("p", "text-slate-400", `${e.fecha} ${e.hora}${e.descripcion ? " · " + e.descripcion : ""}`));
+    row.appendChild(info);
+    row.appendChild(nodoConteo("i", "fa-solid fa-pen text-slate-300 shrink-0"));
+    row.addEventListener("click", () => editarAnotacionSuelta(e));
+    accountEntriesList.appendChild(row);
+  });
 }
 
-async function fetchAccountEntries() {
+// ----- Pedir y pintar todo -----
+async function fetchConteos({ forzar = false } = {}) {
   try {
-    const res = await fetch("/api/finance/accounts/entries");
+    const res = await fetch("/api/finance/conteos");
+    if (!res.ok) return;
     const data = await res.json();
-    renderAccountEntries(data.entradas || []);
+    const firma = JSON.stringify(data);
+    if (!forzar && firma === conteoFirma) return;
+    conteoFirma = firma;
+    conteoEstado = data;
+    if (conteoCuentaAbierta && !data.cuentas.some((c) => c.nombre === conteoCuentaAbierta)) conteoCuentaAbierta = null;
+    pintarConteoTotal(data);
+    pintarConteoCuentas(data);
+    pintarConteoDetalle();
+    pintarConteoHistorial(data);
+    pintarRecordatorioConteo(data);
+    renderAccountEntries(data.sueltas || []);
   } catch (err) {
-    console.error("No se pudo obtener las notas de cuentas:", err);
+    console.error("No se pudo obtener los conteos:", err);
   }
 }
+
+// Lo de siempre: la pestaña pedía las notas sueltas. Ahora pide todo.
+async function fetchAccountEntries() {
+  await fetchConteos({ forzar: true });
+}
+
+// Si mandas el conteo por WhatsApp con la pestaña abierta, aparece solo.
+setInterval(() => {
+  if (document.hidden || !financeTabCuentasPanel || financeTabCuentasPanel.classList.contains("hidden")) return;
+  if (hojaSimpleNodo) return; // no se repinta mientras escribes
+  fetchConteos();
+}, 15000);
 
 // ---------- Finanzas: Gráficos ----------
 let chartCategoriasInstance = null;

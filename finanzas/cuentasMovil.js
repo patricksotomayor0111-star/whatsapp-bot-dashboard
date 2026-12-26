@@ -331,6 +331,52 @@ function ajustarSaldo(id, real) {
   return saldoDe(c);
 }
 
+// Un conteo ("352.13 - 1 yape"): pone el saldo real y dice si el último
+// movimiento que anotó coincide con el último que tiene MORA (si no, puede
+// que se haya perdido un aviso).
+function ajustarPorConteo(id, real, ultimoAnotado) {
+  const c = getCuenta(id);
+  if (!c) return null;
+  const antes = saldoDe(c);
+  const previos = datos()
+    .movimientos.filter((m) => m.cuentaId === id && m.tipo !== "ajuste" && !m.antes)
+    .sort((a, b) => (a.ms || 0) - (b.ms || 0));
+  const ultimo = previos[previos.length - 1] || null;
+  const diferencia = r2(Number(real) - antes);
+  let movId = null;
+  if (diferencia !== 0) {
+    movId = agregarMovimiento({ cuentaId: id, tipo: "ajuste", monto: diferencia, descripcion: "Tu conteo", origen: "ajuste" }).id;
+  }
+  const coincide =
+    ultimoAnotado === null || ultimoAnotado === undefined || !ultimo ? null : Math.abs(Math.abs(ultimo.monto) - Number(ultimoAnotado)) < 0.01;
+  return {
+    cuentaId: id,
+    nombre: c.nombre,
+    tipo: c.tipo,
+    antes: r2(antes),
+    despues: r2(saldoDe(c)),
+    movId,
+    ultimoMora: ultimo ? { monto: Math.abs(ultimo.monto), descripcion: ultimo.descripcion, fecha: ultimo.fecha } : null,
+    coincide,
+  };
+}
+
+// Qué cuenta de "Mis cuentas" corresponde a una anotación: "yape" → la
+// que tiene la palabra yape (BCP / YAPE), "plin" → Interbank, "sip" → la
+// de débito con "sip", "sip credito" → la de crédito.
+function cuentaParaAnotacion(nombre, esDeuda) {
+  const palabras = normalizar(nombre)
+    .split(/[^a-z0-9]+/)
+    .filter((p) => p && p !== "credito" && p !== "debito" && p !== "tarjeta");
+  if (!palabras.length) return null;
+  const candidatas = datos().cuentas.filter((c) => !c.recompensasDe && (esDeuda ? c.tipo === "credito" : c.tipo !== "credito"));
+  const tiene = (c) =>
+    palabras.some((p) => (c.palabras || []).includes(p) || normalizar(c.nombre).split(/[^a-z0-9]+/).includes(p));
+  const porNombre = candidatas.filter((c) => palabras.some((p) => normalizar(c.nombre).split(/[^a-z0-9]+/).includes(p)));
+  const lista = porNombre.length ? porNombre : candidatas.filter(tiene);
+  return lista[0] || null;
+}
+
 // ---------- Movimientos ----------
 function agregarMovimiento(m) {
   const ms = m.ms || Date.now();
@@ -1768,6 +1814,9 @@ module.exports = {
   ajustarSaldo,
   procesarAviso,
   releerPorRevisar,
+  ajustarPorConteo,
+  cuentaParaAnotacion,
+  getCuenta,
   todosLosMovimientos,
   editMovimiento,
   removeMovimiento,
