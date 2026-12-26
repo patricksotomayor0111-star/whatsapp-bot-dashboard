@@ -52,6 +52,7 @@ const diasLibres = require("./diasLibres");
 const deshacerWhatsapp = require("./deshacerWhatsapp");
 const cuentasMovil = require("./cuentasMovil");
 const busquedaGeneral = require("./busquedaGeneral");
+const conteos = require("./conteos");
 const rutina = require("./rutina");
 
 // Identificadores propios de la cuenta, para reconocer el chat de
@@ -568,6 +569,10 @@ async function responderPregunta(bot, chatId, msg, rawText) {
 const PALABRAS_DESHACER = /^(no|borra|borrar|borralo|deshacer|deshaz|deshazlo|anula|anular|anulalo|elimina|eliminar|eliminalo)$/;
 
 function deshacerDesdeWhatsapp(accion) {
+  if (accion.tipo === "conteo") {
+    const { avisos } = conteos.deshacer(accion.conteoId);
+    return "↩️ Listo: deshice el conteo (anotaciones, Mis cuentas, dónde está tu plata y la caja vuelven a como estaban)." + (avisos.length ? ` Ojo: ${avisos.join("; ")}.` : "");
+  }
   if (accion.tipo === "lote") {
     let h;
     try {
@@ -1763,6 +1768,12 @@ async function checkCuentasMovil(bot) {
   try {
     cuentasMovil.releerPorRevisar();
     cuentasMovil.revisarSalud();
+    // Si a su hora no mandó el conteo del día, se le recuerda una vez.
+    const recordatorioConteo = conteos.recordatorioPorMandar();
+    if (recordatorioConteo) {
+      await enviarMensaje(bot, chatId, { text: recordatorioConteo.texto });
+      conteos.recordatorioMandado(recordatorioConteo.fecha);
+    }
     for (const alerta of cuentasMovil.alertasPorMandar()) {
       const enviado = await enviarMensaje(bot, chatId, { text: alerta.texto });
       cuentasMovil.alertaMandada(alerta.id, enviado?.key?.id);
@@ -2296,6 +2307,45 @@ async function procesarMensajes(bot, messages) {
 
       if (await responderPregunta(bot, chatId, msg, rawText)) continue;
       if (await responderDeshacer(bot, chatId, msg, rawText)) continue;
+
+      // "conteo": la plantilla con sus cuentas, lista para llenar.
+      if (/^\s*conteo\s*$/i.test(rawText)) {
+        try {
+          await enviarMensaje(bot, chatId, { text: conteos.plantilla() }, { quoted: msg });
+        } catch (err) {
+          console.error("No se pudo mandar la plantilla del conteo:", err.message);
+        }
+        continue;
+      }
+
+      // El conteo: "480 efectivo / 352.13 - 1 yape / … / total 836.8" (ver
+      // conteos.js). Pone los saldos en Anotaciones, Mis cuentas, Dónde está
+      // tu plata y la caja, y responde con el resumen.
+      const lecturaConteo = conteos.leerMensaje(rawText);
+      if (lecturaConteo) {
+        let conteo = null;
+        try {
+          conteo = conteos.aplicar(lecturaConteo, { origen: "whatsapp", mensajeId: msg.key?.id });
+        } catch (err) {
+          console.error("No se pudo anotar el conteo:", err.message);
+        }
+        if (conteo) {
+          try {
+            await bot.sock.sendMessage(chatId, { react: { text: "\uD83D\uDCDD", key: msg.key } });
+          } catch (err) {
+            console.error("No se pudo reaccionar al conteo:", err.message);
+          }
+          try {
+            const enviado = await enviarMensaje(bot, chatId, { text: conteos.respuesta(conteo) }, { quoted: msg });
+            const accion = { tipo: "conteo", conteoId: conteo.id };
+            deshacerWhatsapp.guardar(msg.key?.id, accion);
+            if (enviado?.key?.id) deshacerWhatsapp.guardar(enviado.key.id, accion);
+          } catch (err) {
+            console.error("No se pudo responder el conteo:", err.message);
+          }
+        }
+        continue;
+      }
 
       const entradas = parseCashboxMessage(rawText);
       if (entradas.length > 0) {

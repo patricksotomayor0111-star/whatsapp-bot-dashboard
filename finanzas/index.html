@@ -362,21 +362,68 @@
           </details>
         </div>
 
-        <!-- Tab: Cuentas de referencia -->
+        <!-- Tab: Anotaciones (tus conteos) -->
         <div id="financeTabCuentas" class="finance-tab-panel hidden space-y-4">
-          <p class="text-xs text-slate-400">Notas de referencia (ej. Yape, Plin, Sip, Efectivo). Solo quedan guardadas para que revises después; no afectan caja ni ganancia.</p>
+          <!-- Lo que tienes en total y de quién es -->
+          <section id="conteoTotalCard" class="card bg-white border border-slate-200 py-3"></section>
+
+          <!-- Una tarjeta por cuenta -->
           <section>
-            <p class="eyebrow text-brand-orange"><i class="fa-solid fa-tags"></i> CUENTAS CONFIGURADAS</p>
-            <div id="accountNamesList" class="flex flex-wrap gap-1.5 mt-2"></div>
+            <div class="flex items-center justify-between gap-2">
+              <p class="eyebrow text-brand-orange"><i class="fa-solid fa-wallet"></i> TUS CUENTAS</p>
+              <button id="conteoNuevoBtn" class="shrink-0 rounded-xl px-3 py-2 text-xs font-bold bg-brand-green text-white active:scale-95 transition-all">
+                <i class="fa-solid fa-plus"></i> Nuevo conteo
+              </button>
+            </div>
+            <p class="text-[11px] text-slate-400 mt-1">Toca una cuenta para ver solo lo suyo.</p>
+            <div id="conteoCuentasGrid" class="grid grid-cols-2 gap-2 mt-2"></div>
+          </section>
+
+          <!-- Lo de una sola cuenta (se abre al tocarla) -->
+          <section id="conteoDetalle" class="hidden card bg-white border border-orange-200 py-3"></section>
+
+          <!-- Los conteos que mandaste -->
+          <section>
+            <p class="eyebrow text-brand-orange"><i class="fa-solid fa-clock-rotate-left"></i> TUS CONTEOS</p>
+            <div id="conteoHistorial" class="space-y-1.5 mt-2"></div>
+            <p id="conteoHistorialVacio" class="hidden text-center text-xs text-slate-400 py-6">Todavía no mandaste ningún conteo.</p>
+          </section>
+
+          <!-- Configurar -->
+          <details id="conteoConfig" class="card bg-white border border-slate-200 py-3">
+            <summary class="text-xs font-semibold text-slate-600 cursor-pointer"><i class="fa-solid fa-gear"></i> Cuentas, recordatorio y cómo mandarlo</summary>
+            <p class="text-[11px] text-slate-500 mt-3">Por WhatsApp manda todo en un solo mensaje, una cuenta por línea. El guion separa el saldo del último movimiento:</p>
+            <pre class="text-[11px] bg-slate-50 rounded-xl px-3 py-2 mt-1 text-slate-700 whitespace-pre-wrap">480 efectivo
+352.13 - 1 yape
+4 - 1 plin
+0.67 - 29 sip
+251 - 50 sip crédito
+total 836.8</pre>
+            <p class="text-[11px] text-slate-500 mt-1">Escribe <b>conteo</b> y te mando la plantilla con tus últimos números. "Sip" solo es débito; la tarjeta es "sip crédito" (lo que debes).</p>
+
+            <p class="text-[11px] font-semibold text-slate-400 mt-3">CUENTAS</p>
+            <div id="accountNamesList" class="flex flex-wrap gap-1.5 mt-1"></div>
             <div class="flex gap-2 mt-2">
               <input id="accountNameInput" type="text" placeholder="Nueva cuenta (ej: tarjeta)" class="flex-1 min-w-0 bg-white rounded-xl px-3 py-2.5 text-sm border border-slate-200" />
               <button id="addAccountNameBtn" class="w-10 h-10 shrink-0 rounded-xl bg-orange-400 text-white flex items-center justify-center active:scale-90 transition-all">
                 <i class="fa-solid fa-plus"></i>
               </button>
             </div>
-          </section>
-          <section>
-            <p class="eyebrow text-brand-orange"><i class="fa-solid fa-list"></i> NOTAS REGISTRADAS</p>
+
+            <p class="text-[11px] font-semibold text-slate-400 mt-4">RECORDATORIO</p>
+            <div class="flex items-center justify-between gap-2 mt-1">
+              <label class="flex items-center gap-2 text-xs text-slate-600">
+                <input id="conteoRecordatorioActivo" type="checkbox" class="w-4 h-4 accent-green-600" />
+                Avisarme si no mandé el conteo
+              </label>
+              <input id="conteoRecordatorioHora" type="time" class="bg-white rounded-lg px-2 py-1 text-xs border border-slate-200" />
+            </div>
+            <p class="text-[11px] text-slate-400 mt-1">Solo avisa si ese día no mandaste ninguno (y si los mandas seguido).</p>
+          </details>
+
+          <!-- Notas viejas que no son de ninguna cuenta -->
+          <section id="conteoSueltasWrap" class="hidden">
+            <p class="eyebrow text-slate-500"><i class="fa-solid fa-list"></i> OTRAS NOTAS</p>
             <div id="accountEntriesList" class="space-y-1.5 mt-2"></div>
             <p id="accountEntriesEmpty" class="hidden text-center text-xs text-slate-400 py-6">No hay notas registradas.</p>
           </section>

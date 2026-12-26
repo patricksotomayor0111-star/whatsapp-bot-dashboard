@@ -168,18 +168,19 @@ function addGasto(monto, descripcion) {
 // Tampoco se inventa una ganancia por la diferencia (contar 1000 en una caja
 // vacia no es haber ganado 1000); la diferencia queda anotada en el texto
 // del movimiento de conteo, que no suma ni resta.
-function setCaja(montoContado) {
+function setCaja(montoContado, origen = "conteo de caja") {
   asegurarDiaCorriente();
   const esperadoAntes = datos().cajaInicial + datos().todayGanancias - datos().todayGastos;
   const diferencia = Math.round((montoContado - esperadoAntes) * 100) / 100;
+  const cajaInicialAntes = datos().cajaInicial;
 
   datos().cajaInicial = montoContado - datos().todayGanancias + datos().todayGastos;
 
   const nota =
     diferencia === 0
-      ? "conteo de caja"
-      : "conteo de caja (" + (diferencia > 0 ? "sobraban +" : "faltaban ") + diferencia + ")";
-  registrarMovimiento("caja", montoContado, nota);
+      ? origen
+      : origen + " (" + (diferencia > 0 ? "sobraban +" : "faltaban ") + diferencia + ")";
+  const movimiento = registrarMovimiento("caja", montoContado, nota);
   save();
   bitacora.registrar({
     que: "caja",
@@ -187,7 +188,19 @@ function setCaja(montoContado) {
     resumen: "Contaste S/ " + montoContado + ". Esperado S/ " + esperadoAntes +
       (diferencia === 0 ? " (cuadró)" : diferencia > 0 ? " (sobraban " + diferencia + ")" : " (faltaban " + Math.abs(diferencia) + ")"),
   });
-  return { contado: montoContado, esperadoAntes, diferencia };
+  return { contado: montoContado, esperadoAntes, diferencia, movId: movimiento.id, cajaInicialAntes, dia: movimiento.fecha };
+}
+
+// Deshace un conteo de caja (setCaja): vuelve la caja a como estaba y saca
+// el registro del conteo. Solo el mismo día: después ya se cerró.
+function deshacerConteoCaja({ movId, cajaInicialAntes, dia }) {
+  if (asegurarDiaCorriente() !== dia) throw new Error("ese día ya se cerró; corrígelo con un conteo nuevo");
+  datos().cajaInicial = cajaInicialAntes;
+  const i = datos().movimientos.findIndex((m) => m.id === movId);
+  if (i !== -1) datos().movimientos.splice(i, 1);
+  save();
+  bitacora.registrar({ que: "caja", accion: "deshizo", ref: movId, resumen: "Deshiciste un conteo de caja" });
+  return true;
 }
 
 function getToday() {
@@ -743,6 +756,7 @@ module.exports = {
   addGasto,
   marcarRecibo,
   setCaja,
+  deshacerConteoCaja,
   getToday,
   closeDay,
   closeWeek,

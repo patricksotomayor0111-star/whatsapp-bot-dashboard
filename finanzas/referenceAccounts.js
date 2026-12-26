@@ -1,12 +1,20 @@
 const { crearAlmacen } = require("./almacenPorUsuario");
 
-const NOMBRES_BASE = ["yape", "plin", "sip", "efectivo"];
+const NOMBRES_BASE = ["efectivo", "yape", "plin", "sip", "sip credito"];
 
+
+// "251 - 50 sip crédito" es la tarjeta de crédito y "sip" solo es el
+// débito: si ya tenía "sip", se suma "sip credito" para poder distinguirlas.
+function conSipCredito(nombres) {
+  const lista = nombres.slice();
+  if (lista.includes("sip") && !lista.includes("sip credito")) lista.push("sip credito");
+  return lista;
+}
 
 const almacen = crearAlmacen("reference-accounts-data.json", function (parsed) {
   try {
     return {
-      nombres: Array.isArray(parsed.nombres) && parsed.nombres.length ? parsed.nombres : NOMBRES_BASE.slice(),
+      nombres: conSipCredito(Array.isArray(parsed.nombres) && parsed.nombres.length ? parsed.nombres : NOMBRES_BASE.slice()),
       entradas: parsed.entradas || [],
     };
   } catch (err) {
@@ -65,8 +73,12 @@ function removeNombre(nombre) {
 // aparecer seguidos y en orden.
 function matchNombre(restoNorm) {
   const palabras = String(restoNorm || "").split(/[^a-z0-9]+/).filter(Boolean);
+  // El más largo primero: "sip credito" antes que "sip".
+  const porLargo = datos()
+    .nombres.slice()
+    .sort((a, b) => String(b).split(/[^a-z0-9]+/).length - String(a).split(/[^a-z0-9]+/).length);
   return (
-    datos().nombres.find((n) => {
+    porLargo.find((n) => {
       const partes = String(n).split(/[^a-z0-9]+/).filter(Boolean);
       if (!partes.length) return false;
       return palabras.some((_, i) => partes.every((p, j) => palabras[i + j] === p));
@@ -76,16 +88,30 @@ function matchNombre(restoNorm) {
 
 // Solo queda registrada como nota (fecha/hora/monto/descripción); no afecta
 // caja ni ganancia.
-function addEntrada(cuenta, monto, descripcion) {
+// extra: { ultimo, conteoId } — el último movimiento que anotó al lado del
+// saldo ("352.13 - 1 yape") y a qué conteo pertenece.
+function addEntrada(cuenta, monto, descripcion, extra = {}) {
   const ahora = peruAhora();
-  datos().entradas.push({
-    fecha: fechaLabel(ahora),
-    hora: horaLabel(ahora),
+  const entrada = {
+    fecha: extra.fecha || fechaLabel(ahora),
+    hora: extra.hora || horaLabel(ahora),
     cuenta,
     monto,
     descripcion: descripcion || "",
-  });
+  };
+  if (extra.ultimo !== undefined && extra.ultimo !== null) entrada.ultimo = extra.ultimo;
+  if (extra.conteoId) entrada.conteoId = extra.conteoId;
+  datos().entradas.push(entrada);
   save();
+  return entrada;
+}
+
+// Las anotaciones de un conteo (para deshacerlo o corregirlo entero).
+function removeConteo(conteoId) {
+  const antes = datos().entradas.length;
+  datos().entradas = datos().entradas.filter((e) => e.conteoId !== conteoId);
+  if (datos().entradas.length !== antes) save();
+  return antes - datos().entradas.length;
 }
 
 function getEntradas() {
@@ -104,6 +130,7 @@ function editEntrada(index, cambios) {
   if (!entrada) return null;
   if (cambios.cuenta !== undefined) entrada.cuenta = cambios.cuenta;
   if (cambios.monto !== undefined) entrada.monto = Number(cambios.monto) || 0;
+  if (cambios.ultimo !== undefined) entrada.ultimo = cambios.ultimo === null || cambios.ultimo === "" ? undefined : Number(cambios.ultimo) || 0;
   if (cambios.descripcion !== undefined) entrada.descripcion = cambios.descripcion;
   if (cambios.fecha !== undefined) entrada.fecha = cambios.fecha;
   if (cambios.hora !== undefined) entrada.hora = cambios.hora;
@@ -120,4 +147,5 @@ module.exports = {
   getEntradas,
   removeEntrada,
   editEntrada,
+  removeConteo,
 };
