@@ -66,7 +66,19 @@ function origenActual() {
   }
 }
 
-function registrar({ que, accion, ref, resumen, antes, despues }) {
+function copiar(v) {
+  if (v === undefined) return undefined;
+  try {
+    return JSON.parse(JSON.stringify(v));
+  } catch (err) {
+    return undefined;
+  }
+}
+
+// "deshacer": lo que hace falta para volver atrás este cambio (ver
+// deshacerBitacora.js). "refs": otros ids que toca (el movimiento de una
+// deuda, por ejemplo), para encontrarlo desde ese registro.
+function registrar({ que, accion, ref, resumen, antes, despues, deshacer, refs }) {
   // Sin usuario en contexto no hay dónde guardar (ej. un require suelto
   // en una prueba). Mejor no anotar que tumbar lo que se estaba haciendo.
   if (!contexto.hayContexto()) return null;
@@ -86,7 +98,15 @@ function registrar({ que, accion, ref, resumen, antes, despues }) {
       antes: accion === "borro" ? resumirValor(antes) : null,
       despues: accion === "creo" ? resumirValor(despues) : null,
     };
+    const paraDeshacer = copiar(deshacer);
+    if (paraDeshacer !== undefined) entrada.deshacer = paraDeshacer;
+    const otras = (refs || []).filter((r) => r && r !== entrada.ref);
+    if (otras.length) entrada.refs = otras;
+    const grupo = contexto.grupoActual(entrada.id);
+    if (grupo) entrada.grupo = grupo;
+    if (contexto.esParte()) entrada.interna = true;
     datos().entradas.push(entrada);
+    if (!entrada.interna) contexto.anotarCambio(entrada.id);
     // El archivo no puede crecer para siempre: se quedan las últimas.
     if (datos().entradas.length > TOPE) {
       datos().entradas = datos().entradas.slice(-TOPE);
@@ -114,4 +134,54 @@ function contar() {
   return datos().entradas.length;
 }
 
-module.exports = { registrar, getEntradas, contar };
+function delGrupo(grupo) {
+  if (!grupo) return [];
+  return datos().entradas.filter((e) => e.grupo === grupo);
+}
+
+// Dónde está en el orden en que pasaron (para saber qué vino después).
+function posicion(id) {
+  return datos().entradas.findIndex((e) => e.id === id);
+}
+
+function despuesDe(id) {
+  const i = posicion(id);
+  return i === -1 ? [] : datos().entradas.slice(i + 1);
+}
+
+function getEntrada(id) {
+  return datos().entradas.find((e) => e.id === id) || null;
+}
+
+// Las de un registro (por su ref o por las otras que toca), de la más nueva a la más vieja.
+function porRef(ref) {
+  if (!ref) return [];
+  return datos()
+    .entradas.filter((e) => e.ref === ref || (e.refs || []).includes(ref))
+    .reverse();
+}
+
+function marcarDeshecha(id, por) {
+  const e = getEntrada(id);
+  if (!e) return null;
+  e.deshecha = { cuando: businessDay.peruAhora().toISOString(), por: por || [] };
+  save();
+  return e;
+}
+
+function quitarDeshacer(id) {
+  const e = getEntrada(id);
+  if (!e || !e.deshacer) return;
+  delete e.deshacer;
+  save();
+}
+
+function quitarMarcaDeshecha(id) {
+  const e = getEntrada(id);
+  if (!e || !e.deshecha) return null;
+  delete e.deshecha;
+  save();
+  return e;
+}
+
+module.exports = { registrar, getEntradas, contar, getEntrada, porRef, delGrupo, posicion, despuesDe, marcarDeshecha, quitarMarcaDeshecha, quitarDeshacer };

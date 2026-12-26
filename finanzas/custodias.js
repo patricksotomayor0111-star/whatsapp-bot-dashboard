@@ -122,19 +122,22 @@ function registrar(clave, tipo, monto, descripcion) {
   const p = datos().personas[clave];
   if (!p) return null;
   const ahora = businessDay.peruAhora();
-  p.movimientos.push({
+  const mov = {
     id: nuevoIdMov(),
     fecha: businessDay.businessDayLabel(),
     hora: businessDay.horaLabel(ahora),
     tipo,
     monto,
     descripcion: descripcion || "",
-  });
+  };
+  p.movimientos.push(mov);
   save();
   bitacora.registrar({
     que: "custodia",
     accion: "creo",
     ref: clave,
+    refs: [mov.id],
+    deshacer: { clave, movId: mov.id },
     resumen: tipo === "guardo"
       ? p.label + " te dejó S/ " + monto + (descripcion ? " · " + descripcion : "")
       : "Gastaste S/ " + monto + " de la plata de " + p.label + (descripcion ? " · " + descripcion : ""),
@@ -186,6 +189,7 @@ function moverMovimiento(claveOrigen, id, claveDestino) {
     que: "custodia",
     accion: "movio",
     ref: mov.id,
+    deshacer: { de: claveOrigen, a: claveDestino, movId: mov.id },
     resumen: "Pasaste S/ " + mov.monto + " de " + origen.label + " a " + destino.label,
   });
   return { movimiento: mov, de: origen.label, a: destino.label };
@@ -211,6 +215,7 @@ function editMovimiento(clave, indice, cambios) {
     resumen: "Corregiste un movimiento de la plata de " + p.label,
     antes: copiaAntes,
     despues: mov,
+    deshacer: { clave, antes: copiaAntes },
   });
   return mov;
 }
@@ -227,8 +232,32 @@ function removeMovimiento(clave, indice) {
     ref: mov.id,
     resumen: "Borraste un movimiento de la plata de " + p.label + " · S/ " + mov.monto,
     antes: mov,
+    deshacer: { clave, mov, label: p.label },
   });
   return true;
+}
+
+// El deshacer de un borrado: vuelve tal cual (mismo id). Si la persona
+// ya no está, se vuelve a crear con su nombre.
+function restaurarMovimiento(clave, mov, label) {
+  if (!mov || !mov.id) throw new Error("no sé qué movimiento devolver");
+  if (!datos().personas[clave]) {
+    if (!label) throw new Error("esa persona ya no está en Custodia");
+    datos().personas[clave] = { label, movimientos: [] };
+  }
+  const p = datos().personas[clave];
+  if ((p.movimientos || []).some((m) => m.id === mov.id)) throw new Error("ese movimiento ya está");
+  p.movimientos.push(JSON.parse(JSON.stringify(mov)));
+  save();
+  bitacora.registrar({
+    que: "custodia",
+    accion: "creo",
+    ref: clave,
+    refs: [mov.id],
+    resumen: "Volvió un movimiento de la plata de " + p.label + " · S/ " + mov.monto,
+    deshacer: { clave, movId: mov.id },
+  });
+  return mov;
 }
 
 // Trae lo que estaba guardado como "Ana" en la caja (cuando esto era de
@@ -258,6 +287,7 @@ function migrarDesdeAna({ guardado, gastado, movimientos }) {
 }
 
 module.exports = {
+  restaurarMovimiento,
   getPersonas,
   addPersona,
   editPersona,

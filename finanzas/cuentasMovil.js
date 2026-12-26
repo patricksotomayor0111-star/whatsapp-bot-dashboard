@@ -1,6 +1,7 @@
 const crypto = require("crypto");
 const { crearAlmacen } = require("./almacenPorUsuario");
 const businessDay = require("./businessDay");
+const bitacora = require("./bitacora");
 
 // "Mis cuentas": el saldo de cada cuenta (Yape, Interbank, Sip, BCP...) y la
 // deuda de cada tarjeta de crédito, llevados solos con los avisos que llegan
@@ -284,6 +285,7 @@ function addCuenta({ nombre, tipo, saldoInicial, palabras, ultimos4 } = {}) {
 function editCuenta(id, cambios = {}) {
   const c = getCuenta(id);
   if (!c) throw new Error("Esa cuenta ya no está.");
+  const antes = JSON.parse(JSON.stringify(c));
   if (cambios.nombre !== undefined && String(cambios.nombre).trim()) c.nombre = String(cambios.nombre).trim();
   if (cambios.tipo !== undefined) {
     validarTipo(cambios.tipo);
@@ -297,13 +299,68 @@ function editCuenta(id, cambios = {}) {
     c.desdeMs = Date.now();
   }
   save();
+  bitacora.registrar({ que: "cuenta", accion: "edito", ref: c.id, resumen: "Cambiaste la cuenta " + c.nombre, deshacer: { cuenta: antes } });
   return c;
 }
 
 function removeCuenta(id) {
+  const c = getCuenta(id);
+  const movs = datos().movimientos.filter((m) => m.cuentaId === id);
   datos().cuentas = datos().cuentas.filter((c) => c.id !== id);
   datos().movimientos = datos().movimientos.filter((m) => m.cuentaId !== id);
   save();
+  if (c) {
+    bitacora.registrar({
+      que: "cuenta",
+      accion: "borro",
+      ref: id,
+      resumen: "Borraste la cuenta " + c.nombre + (movs.length ? ` (con ${movs.length} movimientos)` : ""),
+      deshacer: { cuenta: c, movimientos: movs },
+    });
+  }
+}
+
+// Los "deshacer" de Mis cuentas: todo vuelve tal cual (mismos ids).
+function restaurarCuenta(cuenta, movimientos = []) {
+  if (!cuenta || !cuenta.id) throw new Error("no sé qué cuenta devolver");
+  const existente = getCuenta(cuenta.id);
+  if (existente) {
+    // Era una edición: vuelven los datos de antes, sin tocar los movimientos.
+    Object.keys(existente).forEach((k) => delete existente[k]);
+    Object.assign(existente, JSON.parse(JSON.stringify(cuenta)));
+  } else {
+    datos().cuentas.push(JSON.parse(JSON.stringify(cuenta)));
+    const ids = new Set(datos().movimientos.map((m) => m.id));
+    for (const m of movimientos) if (!ids.has(m.id)) datos().movimientos.push(JSON.parse(JSON.stringify(m)));
+    datos().movimientos.sort((a, b) => (a.ms || 0) - (b.ms || 0));
+  }
+  save();
+  bitacora.registrar({
+    que: "cuenta",
+    accion: existente ? "edito" : "creo",
+    ref: cuenta.id,
+    resumen: (existente ? "La cuenta " + cuenta.nombre + " volvió a como estaba" : "Volvió la cuenta " + cuenta.nombre),
+    deshacer: existente ? { cuenta: JSON.parse(JSON.stringify(existente)) } : { cuentaNueva: cuenta.id },
+  });
+  return getCuenta(cuenta.id);
+}
+
+function restaurarMovimiento(mov) {
+  if (!mov || !mov.id) throw new Error("no sé qué movimiento devolver");
+  if (!getCuenta(mov.cuentaId)) throw new Error("esa cuenta ya no está");
+  if (datos().movimientos.some((m) => m.id === mov.id)) throw new Error("ese movimiento ya está");
+  datos().movimientos.push(JSON.parse(JSON.stringify(mov)));
+  datos().movimientos.sort((a, b) => (a.ms || 0) - (b.ms || 0));
+  save();
+  bitacora.registrar({
+    que: "cuenta",
+    accion: "creo",
+    ref: mov.id,
+    refs: [mov.cuentaId],
+    resumen: "Volvió un movimiento de " + (getCuenta(mov.cuentaId)?.nombre || "una cuenta") + " · S/ " + mov.monto,
+    deshacer: { movId: mov.id },
+  });
+  return mov;
 }
 
 // Saldo (o deuda, si es de crédito): lo inicial más lo que pasó desde ahí.
@@ -326,7 +383,15 @@ function ajustarSaldo(id, real) {
   if (!Number.isFinite(objetivo)) throw new Error("¿Cuánto tienes de verdad?");
   const diferencia = r2(objetivo - saldoDe(c));
   if (diferencia !== 0) {
-    agregarMovimiento({ cuentaId: id, tipo: "ajuste", monto: diferencia, descripcion: "Ajuste de saldo", origen: "ajuste" });
+    const mov = agregarMovimiento({ cuentaId: id, tipo: "ajuste", monto: diferencia, descripcion: "Ajuste de saldo", origen: "ajuste" });
+    bitacora.registrar({
+      que: "cuenta",
+      accion: "creo",
+      ref: mov.id,
+      refs: [id],
+      resumen: `Ajustaste ${c.nombre} a S/ ${r2(objetivo)}`,
+      deshacer: { movId: mov.id },
+    });
   }
   return saldoDe(c);
 }
@@ -1029,6 +1094,7 @@ function editMovimiento(id, cambios = {}) {
   soltarGastosBorrados();
   const mov = getMovimiento(id);
   if (!mov) throw new Error("Ese movimiento ya no está.");
+  const antes = JSON.parse(JSON.stringify(mov));
   const cambiosGasto = {};
   if (cambios.monto !== undefined) {
     const n = Number(cambios.monto);
@@ -1064,6 +1130,16 @@ function editMovimiento(id, cambios = {}) {
     if (Object.keys(permitidos).length) caja().editMovimientoPorId(mov.gastoId, permitidos);
   }
   save();
+  bitacora.registrar({
+    que: "cuenta",
+    accion: "edito",
+    ref: mov.id,
+    refs: [mov.cuentaId],
+    resumen: "Corregiste un movimiento de " + (getCuenta(mov.cuentaId)?.nombre || "una cuenta") + " · S/ " + mov.monto,
+    antes: { monto: antes.monto, descripcion: antes.descripcion, tipo: antes.tipo, fecha: antes.fecha },
+    despues: { monto: mov.monto, descripcion: mov.descripcion, tipo: mov.tipo, fecha: mov.fecha },
+    deshacer: { antes },
+  });
   return mov;
 }
 
@@ -1076,6 +1152,15 @@ function removeMovimiento(id) {
   datos().movimientos = datos().movimientos.filter((m) => m.id !== id);
   datos().porRevisar = datos().porRevisar.filter((r) => r.movimientoId !== id);
   save();
+  bitacora.registrar({
+    que: "cuenta",
+    accion: "borro",
+    ref: mov.id,
+    refs: [mov.cuentaId, ...(mov.gastoId && mov.gastoAuto ? [mov.gastoId] : [])],
+    resumen: "Borraste un movimiento de " + (getCuenta(mov.cuentaId)?.nombre || "una cuenta") + " · S/ " + mov.monto,
+    antes: { monto: mov.monto, descripcion: mov.descripcion, tipo: mov.tipo, fecha: mov.fecha },
+    deshacer: { mov, gastoId: mov.gastoId && mov.gastoAuto ? mov.gastoId : null },
+  });
   return true;
 }
 
@@ -1086,6 +1171,14 @@ function addMovimientoManual({ cuentaId, tipo, monto, descripcion, fecha, esCons
   const n = Number(monto);
   if (!Number.isFinite(n) || n <= 0) throw new Error("¿De cuánto fue?");
   const mov = agregarMovimiento({ cuentaId, tipo, monto: n, descripcion, origen: "manual", ...(fecha ? { fecha } : {}) });
+  bitacora.registrar({
+    que: "cuenta",
+    accion: "creo",
+    ref: mov.id,
+    refs: [cuentaId],
+    resumen: `Anotaste en ${c.nombre}: ${tipo === "entrada" ? "entró" : "salió"} S/ ${mov.monto}`,
+    deshacer: { movId: mov.id },
+  });
   // Una compra con tarjeta que no avisó nadie: gasto suyo si lo anotó en el
   // grupo; si no, pedido de cliente (sin alertas: la está anotando él).
   if (esConsumo && tipo === "salida" && c.tipo !== "billetera") {
@@ -1805,6 +1898,8 @@ function tokenValido(token) {
 }
 
 module.exports = {
+  restaurarCuenta,
+  restaurarMovimiento,
   TIPOS,
   leerAviso,
   leerMonto,

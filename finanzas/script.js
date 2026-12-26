@@ -46,11 +46,83 @@ function formatSoles(n) {
 
 let esperadoActual = 0;
 
+// ---------- "Guardado · Deshacer" en todo el panel ----------
+// Cada cambio que hace el servidor queda en el Historial de cambios, y la
+// respuesta trae cuáles líneas dejó (cabecera X-Bitacora). Con eso, después
+// de guardar, borrar o corregir CUALQUIER cosa aparece el aviso con su
+// Deshacer, y lo que se ve se vuelve a pedir solo.
+let deshacerPendiente = null; // { ids, hasta, etiqueta }
+let proximoEsRehacer = false; // el próximo deshacer es en realidad un "rehacer"
+let refrescoTimer = null;
+const fetchDelNavegador = window.fetch.bind(window);
+window.fetch = async function (url, opciones) {
+  const res = await fetchDelNavegador(url, opciones);
+  try {
+    const metodo = String((opciones && opciones.method) || "GET").toUpperCase();
+    const ruta = typeof url === "string" ? url : (url && url.url) || "";
+    if (metodo !== "GET" && res.ok && ruta.startsWith("/api/") && !ruta.startsWith("/api/auth")) {
+      const cabecera = res.headers.get("X-Bitacora");
+      if (cabecera) {
+        const esDeshacer = ruta.startsWith("/api/finance/bitacora/");
+        const rehecho = esDeshacer && proximoEsRehacer;
+        proximoEsRehacer = false;
+        deshacerPendiente = {
+          ids: cabecera.split(",").filter(Boolean),
+          hasta: Date.now() + 3000,
+          etiqueta: esDeshacer && !rehecho ? "Rehacer" : "Deshacer",
+        };
+        mostrarAviso(rehecho ? "Rehecho." : esDeshacer ? "Deshecho." : "Guardado.");
+      }
+      programarRefresco();
+    }
+  } catch (err) {
+    console.error("No se pudo preparar el deshacer:", err);
+  }
+  return res;
+};
+
+async function deshacerDelAviso(ids, etiqueta) {
+  proximoEsRehacer = /rehacer/i.test(etiqueta || "");
+  try {
+    const res = await fetch("/api/finance/bitacora/deshacer", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      mostrarAviso("No se pudo deshacer: " + (data.error || "intenta desde el Historial de cambios."));
+      return;
+    }
+    if (data.avisos && data.avisos.length) mostrarAviso("Deshecho, pero: " + data.avisos[0]);
+  } catch (err) {
+    mostrarAviso("No se pudo deshacer.");
+  }
+}
+
+// Después de un cambio se vuelve a pedir lo que está a la vista (una sola
+// vez aunque el cambio haya sido de varios pedidos seguidos).
+function programarRefresco() {
+  clearTimeout(refrescoTimer);
+  refrescoTimer = setTimeout(refrescarTodo, 450);
+}
+
+function refrescarTodo() {
+  try {
+    fetchCashboxToday();
+    const activa = Array.from(document.querySelectorAll(".finance-tab-panel")).find((p) => !p.classList.contains("hidden"));
+    if (activa) showFinanceTab(activa.id, { refresco: true });
+  } catch (err) {
+    console.error("No se pudo refrescar:", err);
+  }
+}
+
 // Lo que se anota por WhatsApp entra sin tocar el panel: la caja se pide
 // cada 15 segundos, y si cambió algo se recalculan también las metas y el
 // cierre del mes. Antes la caja cambiaba pero la meta de hoy no, hasta que
 // tocabas algo en el panel.
 let ultimaCajaVista = null;
+let ultimaCajaDatos = null;
 
 async function fetchCashboxToday() {
   try {
@@ -59,8 +131,13 @@ async function fetchCashboxToday() {
     const firma = [data.esperado, data.ganancias, data.gastos, data.caja].join("|");
     if (ultimaCajaVista !== null && firma !== ultimaCajaVista && typeof fetchGoalsAndProgress === "function") {
       fetchGoalsAndProgress();
+      // Entró algo (por WhatsApp o desde otro celular): la pestaña abierta
+      // también se pone al día, no solo los números de arriba.
+      const activa = Array.from(document.querySelectorAll(".finance-tab-panel")).find((p) => !p.classList.contains("hidden"));
+      if (activa && activa.id !== "financeTabResumen" && !hojaAbiertaAhora()) showFinanceTab(activa.id, { refresco: true });
     }
     ultimaCajaVista = firma;
+    ultimaCajaDatos = data;
     esperadoActual = data.esperado || 0;
     statGanancias.textContent = formatSoles(data.ganancias);
     statGastos.textContent = "-" + formatSoles(data.gastos);
@@ -1636,8 +1713,8 @@ if (irAAjustesBtn) irAAjustesBtn.addEventListener("click", () => irAPanel("finan
 const financeTabButtons = document.querySelectorAll(".finance-tab-btn");
 const financeTabPanels = document.querySelectorAll(".finance-tab-panel");
 
-function showFinanceTab(tabId) {
-  if (typeof contarUsoSeccion === "function") contarUsoSeccion(tabId);
+function showFinanceTab(tabId, { refresco = false } = {}) {
+  if (!refresco && typeof contarUsoSeccion === "function") contarUsoSeccion(tabId);
   financeTabButtons.forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.financeTab === tabId);
   });
@@ -2484,6 +2561,7 @@ function renderDebtMovimientos(container, persona) {
         editBtn.className = "w-7 h-7 flex items-center justify-center";
         editBtn.addEventListener("click", () => {
           abrirHojaSimple({
+            ref: m.id,
             titulo: "Editar movimiento de " + persona,
             campos: [
               {
@@ -2963,6 +3041,7 @@ function renderShortfalls(total, movimientos) {
       editBtn.className = "w-7 h-7 flex items-center justify-center";
       editBtn.addEventListener("click", () => {
         abrirHojaSimple({
+          ref: m.id,
           titulo: "Editar faltante",
           campos: [
             { id: "monto", etiqueta: "Monto", tipo: "numero", valor: m.monto },
@@ -5393,6 +5472,7 @@ function renderMovimientosCustodia(container, clave) {
           }
 
           abrirHojaSimple({
+            ref: m.id,
             titulo: "Editar movimiento",
             campos,
             alGuardar: async (v) => {
@@ -9409,7 +9489,121 @@ function hacerNavegable(id, panelId) {
 hacerNavegable("statDeudasTotal", "financeTabDeudas");
 hacerNavegable("statFaltanteTotal", "financeTabFaltantes");
 hacerNavegable("statAnaSaldo", "financeTabAna");
-hacerNavegable("statEsperado", "financeTabMovimientos");
+// El efectivo esperado se explica: de dónde sale, y cómo corregirlo.
+(function () {
+  const el = document.getElementById("statEsperado");
+  const tarjeta = el && el.closest("section");
+  if (!tarjeta) return;
+  tarjeta.classList.add("cursor-pointer", "active:scale-[0.98]", "transition-all");
+  tarjeta.addEventListener("click", explicarEfectivoEsperado);
+  const pista = document.createElement("p");
+  pista.className = "pista-toque text-[10px] text-white/70 mt-1";
+  pista.textContent = "De dónde sale ›";
+  tarjeta.appendChild(pista);
+})();
+
+// Una hoja que muestra la cuenta de un número calculado, con lo que se
+// puede hacer para corregirlo.
+function abrirExplicacion({ titulo, filas, nota, botones }) {
+  cerrarHojaSimple();
+  const cont = document.createElement("div");
+  cont.className = "fixed inset-0 z-[60] flex items-end justify-center";
+  const fondo = document.createElement("div");
+  fondo.className = "absolute inset-0 bg-slate-900/50";
+  fondo.addEventListener("click", cerrarHojaSimple);
+  const hoja = document.createElement("div");
+  hoja.className = "relative w-full max-w-[420px] bg-white rounded-t-3xl px-5 pt-3 pb-7 max-h-[88vh] overflow-y-auto";
+  const agarre = document.createElement("div");
+  agarre.className = "w-10 h-1 rounded-full bg-slate-200 mx-auto mb-4";
+  hoja.appendChild(agarre);
+  const tit = document.createElement("p");
+  tit.className = "text-sm font-bold text-slate-800 mb-3";
+  tit.textContent = titulo;
+  hoja.appendChild(tit);
+  (filas || []).forEach((f) => {
+    const fila = document.createElement(f.alTocar ? "button" : "div");
+    fila.className = `w-full flex items-center justify-between gap-2 py-2 text-left ${f.total ? "border-t-2 border-slate-200 mt-1 pt-3" : "border-b border-slate-100"}`;
+    const izq = document.createElement("span");
+    izq.className = `text-sm ${f.total ? "font-bold text-slate-800" : "text-slate-600"}`;
+    izq.textContent = (f.signo ? f.signo + " " : "") + f.etiqueta;
+    const der = document.createElement("span");
+    der.className = `text-sm font-bold shrink-0 ${f.total ? "text-slate-900" : f.signo === "−" ? "text-rose-600" : "text-slate-800"}`;
+    der.textContent = f.valor;
+    if (f.alTocar) {
+      fila.addEventListener("click", () => {
+        cerrarHojaSimple();
+        f.alTocar();
+      });
+      der.textContent += " ›";
+    }
+    fila.appendChild(izq);
+    fila.appendChild(der);
+    hoja.appendChild(fila);
+  });
+  if (nota) {
+    const p = document.createElement("p");
+    p.className = "text-[11px] text-slate-400 mt-3";
+    p.textContent = nota;
+    hoja.appendChild(p);
+  }
+  (botones || []).forEach((b, i) => {
+    const btn = document.createElement("button");
+    btn.className = `w-full ${i ? "mt-2" : "mt-4"} rounded-xl px-4 py-3 text-sm font-bold active:scale-95 transition-all ${i ? "bg-slate-100 text-slate-700" : "bg-brand-green text-white"}`;
+    btn.textContent = b.texto;
+    btn.addEventListener("click", () => {
+      cerrarHojaSimple();
+      b.hacer();
+    });
+    hoja.appendChild(btn);
+  });
+  cont.appendChild(fondo);
+  cont.appendChild(hoja);
+  document.body.appendChild(cont);
+  hojaSimpleNodo = cont;
+}
+
+function explicarEfectivoEsperado() {
+  const d = ultimaCajaDatos || { caja: 0, ganancias: 0, gastos: 0, esperado: esperadoActual };
+  abrirExplicacion({
+    titulo: "De dónde sale tu efectivo esperado",
+    filas: [
+      { etiqueta: "Caja al empezar (o tu último conteo)", valor: formatSoles(d.caja) },
+      { signo: "+", etiqueta: "Lo que ganaste hoy", valor: formatSoles(d.ganancias), alTocar: () => irAPanel("financeTabMovimientos") },
+      { signo: "−", etiqueta: "Lo que gastaste hoy", valor: formatSoles(d.gastos), alTocar: () => irAPanel("financeTabMovimientos") },
+      { total: true, etiqueta: "Efectivo esperado", valor: formatSoles(d.esperado) },
+    ],
+    nota: "Si lo que tienes en la mano no es esto, cuenta tu caja: MORA la deja en lo que contaste y anota la diferencia (se puede deshacer).",
+    botones: [
+      { texto: "Contar mi caja", hacer: contarCajaPanel },
+      { texto: "Ver los movimientos de hoy", hacer: () => irAPanel("financeTabMovimientos") },
+      { texto: "Mandar un conteo por cuenta (efectivo, yape…)", hacer: () => irAPanel("financeTabCuentas") },
+    ],
+  });
+}
+
+function contarCajaPanel() {
+  abrirHojaSimple({
+    titulo: "¿Cuánto tienes en total ahora?",
+    campos: [{ id: "monto", etiqueta: `MORA espera ${formatSoles(esperadoActual)}`, tipo: "numero", valor: "" }],
+    alGuardar: async (v) => {
+      if (!Number.isFinite(v.monto) || v.monto < 0) {
+        mostrarAviso("Pon cuánto contaste.");
+        return false;
+      }
+      const res = await fetch("/api/cashbox/contar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ monto: v.monto }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "no se pudo");
+      const dif = data.diferencia || 0;
+      mostrarAviso(
+        Math.abs(dif) < 0.01 ? "Tu caja cuadra." : `Caja ajustada: ${dif > 0 ? "sobraban" : "faltaban"} ${formatSoles(Math.abs(dif))}.`
+      );
+    },
+  });
+}
 
 
 // ---------- A tu ritmo, y si te alcanza ----------
@@ -9521,8 +9715,24 @@ const avisoTexto = document.getElementById("avisoTexto");
 const avisoAccion = document.getElementById("avisoAccion");
 let avisoTimer = null;
 
+function hojaAbiertaAhora() {
+  try {
+    return Boolean(hojaSimpleNodo);
+  } catch (err) {
+    return false;
+  }
+}
+
 function mostrarAviso(texto, accion) {
   if (!avisoFlotante) return;
+  // Si lo que se acaba de guardar dejó líneas en el historial, el
+  // "Deshacer" es ese (vuelve todo exacto: mismo id, mismas fechas, lo
+  // enlazado). Un aviso sin botón también lo lleva.
+  const pend = deshacerPendiente && Date.now() < deshacerPendiente.hasta ? deshacerPendiente : null;
+  if (pend && (!accion || /deshacer|rehacer|devolv/i.test(accion.label || ""))) {
+    const etiqueta = accion && accion.label ? accion.label : pend.etiqueta;
+    accion = { label: etiqueta, hacer: () => deshacerDelAviso(pend.ids, etiqueta) };
+  }
   clearTimeout(avisoTimer);
   avisoTexto.textContent = texto;
   avisoFlotante.classList.remove("hidden");
@@ -10064,6 +10274,7 @@ function abrirEditarPrestamo(p) {
     recordatoriosParaPrestamo.map((r) => ({ valor: r.id, label: r.label }))
   );
   abrirHojaSimple({
+    ref: p.id,
     titulo: "Préstamo de " + p.label,
     campos: [
       { id: "label", etiqueta: "De quién", tipo: "texto", valor: p.label },
@@ -10675,6 +10886,10 @@ const BITACORA_ICONO = {
   deuda: "fa-handshake",
   custodia: "fa-user-shield",
   faltante: "fa-triangle-exclamation",
+  conteo: "fa-calculator",
+  prestamo: "fa-building-columns",
+  cuenta: "fa-credit-card",
+  ajuste: "fa-sliders",
 };
 
 const BITACORA_ORIGEN = {
@@ -10752,8 +10967,50 @@ function pintarBitacora(entradas) {
       fila.appendChild(cambio);
     });
 
+    // Deshacer: hace el cambio contrario (y lo que se hizo junto con este).
+    const pie = document.createElement("div");
+    pie.className = "flex flex-wrap items-center gap-1.5 mt-1.5 pl-6";
+    if (e.deshecha) {
+      const chip = document.createElement("span");
+      chip.className = "rounded-full px-2 py-0.5 text-[10px] font-semibold bg-amber-100 text-amber-700";
+      chip.textContent = "↩️ Deshecho";
+      pie.appendChild(chip);
+      fila.classList.add("opacity-70");
+    } else if (e.puedeDeshacer) {
+      const btn = document.createElement("button");
+      btn.className = "rounded-lg px-2 py-1 text-[11px] font-semibold bg-white border border-slate-200 text-slate-600 active:scale-95 transition-all";
+      btn.textContent = "↩️ Deshacer" + (e.juntos > 1 ? ` (${e.juntos} cambios juntos)` : "");
+      btn.setAttribute("data-bitacora", e.id);
+      btn.addEventListener("click", () => deshacerDesdeBitacora(e));
+      pie.appendChild(btn);
+    }
+    if (e.interna) {
+      const nota = document.createElement("span");
+      nota.className = "text-[10px] text-slate-400";
+      nota.textContent = "parte de un cambio más grande";
+      pie.appendChild(nota);
+    }
+    if (pie.childNodes.length) fila.appendChild(pie);
+
     bitacoraLista.appendChild(fila);
   });
+}
+
+async function deshacerDesdeBitacora(e) {
+  const juntos = e.juntos > 1 ? `\n\nSe deshacen juntos los ${e.juntos} cambios que se hicieron a la vez.` : "";
+  if (!confirm(`¿Deshacer esto?\n\n${e.resumen}${juntos}`)) return;
+  try {
+    const res = await fetch(`/api/finance/bitacora/${encodeURIComponent(e.id)}/deshacer`, { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      mostrarAviso("No se pudo deshacer: " + (data.error || ""));
+      return;
+    }
+    if (data.avisos && data.avisos.length) mostrarAviso("Deshecho, pero: " + data.avisos[0]);
+    await fetchBitacora();
+  } catch (err) {
+    mostrarAviso("No se pudo deshacer.");
+  }
 }
 
 if (bitacoraFiltro) bitacoraFiltro.addEventListener("change", fetchBitacora);
@@ -10870,7 +11127,28 @@ function cerrarHojaSimple() {
   hojaSimpleNodo = null;
 }
 
-function abrirHojaSimple({ titulo, campos, alGuardar, alEliminar, textoEliminar }) {
+// "Deshacer el último cambio" de un registro, por su id (ver el Historial).
+async function deshacerUltimoDe(ref) {
+  try {
+    const res = await fetch("/api/finance/bitacora/deshacer-ref", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ref }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      mostrarAviso(data.error || "No se pudo deshacer.");
+      return false;
+    }
+    mostrarAviso("Deshecho: " + (data.resumen || "el último cambio") + (data.avisos && data.avisos.length ? ". Ojo: " + data.avisos[0] : ""));
+    return true;
+  } catch (err) {
+    mostrarAviso("No se pudo deshacer.");
+    return false;
+  }
+}
+
+function abrirHojaSimple({ titulo, campos, alGuardar, alEliminar, textoEliminar, ref }) {
   cerrarHojaSimple();
 
   const cont = document.createElement("div");
@@ -10970,6 +11248,18 @@ function abrirHojaSimple({ titulo, campos, alGuardar, alEliminar, textoEliminar 
     fila.appendChild(eliminar);
   }
   hoja.appendChild(fila);
+
+  if (ref) {
+    const deshacerBtn = document.createElement("button");
+    deshacerBtn.className =
+      "w-full mt-2 rounded-xl px-4 py-2.5 text-xs font-semibold bg-white border border-slate-200 text-slate-600 active:scale-95 transition-all";
+    deshacerBtn.textContent = "↩️ Deshacer el último cambio de este";
+    deshacerBtn.addEventListener("click", async () => {
+      cerrarHojaSimple();
+      await deshacerUltimoDe(ref);
+    });
+    hoja.appendChild(deshacerBtn);
+  }
 
   cont.appendChild(fondo);
   cont.appendChild(hoja);
@@ -11080,6 +11370,8 @@ function cerrarHoja() {
 // alGuardar: que repintar despues de tocar algo.
 async function abrirHojaMovimiento(m, alGuardar) {
   hojaMov = m;
+  const hojaDeshacerBtn = document.getElementById("hojaDeshacer");
+  if (hojaDeshacerBtn) hojaDeshacerBtn.classList.toggle("hidden", !m.id);
   hojaAlGuardar = alGuardar;
   hojaTipo = m.tipo === "ganancia" ? "ganancia" : "gasto";
   hojaTitulo.textContent = m.tipo === "caja" ? "Conteo de caja" : "Editar movimiento";
@@ -11198,6 +11490,14 @@ if (hojaMovimiento) {
   document.getElementById("hojaGuardar").addEventListener("click", guardarHoja);
   document.getElementById("hojaCancelar").addEventListener("click", cerrarHoja);
   document.getElementById("hojaEliminar").addEventListener("click", eliminarDesdeHoja);
+  const hojaDeshacerBtn = document.getElementById("hojaDeshacer");
+  if (hojaDeshacerBtn) {
+    hojaDeshacerBtn.addEventListener("click", async () => {
+      const m = hojaMov;
+      cerrarHoja();
+      if (m && m.id) await deshacerUltimoDe(m.id);
+    });
+  }
   document.getElementById("hojaFondo").addEventListener("click", cerrarHoja);
 }
 

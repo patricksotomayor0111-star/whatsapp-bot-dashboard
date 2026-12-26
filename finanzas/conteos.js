@@ -28,6 +28,7 @@ const lugaresDinero = require("./lugaresDinero");
 const custodias = require("./custodias");
 const prestamos = require("./prestamos");
 const bitacora = require("./bitacora");
+const contexto = require("./contexto");
 
 const MAX_CONTEOS = 400;
 
@@ -254,9 +255,14 @@ function aplicar(lectura, { origen = "whatsapp", mensajeId = null, ms = Date.now
     referenceAccounts.addEntrada(l.cuenta, l.saldo, l.original, { ultimo: l.ultimo, conteoId: id, fecha, hora });
   }
 
+  // Un conteo de otro día (al volver uno viejo) queda solo en el registro:
+  // la caja y tus cuentas de hoy no se tocan con números de ayer.
+  const esDeHoy = fecha === fechaHora().fecha;
+  if (!esDeHoy) conteo.soloRegistro = true;
+
   // Mis cuentas.
   const usadas = new Set();
-  for (const l of conteo.lineas) {
+  for (const l of esDeHoy ? conteo.lineas : []) {
     const c = cuentaMovilDe(l.cuenta);
     if (!c || usadas.has(c.id)) continue;
     usadas.add(c.id);
@@ -266,7 +272,7 @@ function aplicar(lectura, { origen = "whatsapp", mensajeId = null, ms = Date.now
 
   // Dónde está tu plata: se suma lo que cae en cada lugar.
   const porLugar = new Map();
-  for (const l of conteo.lineas) {
+  for (const l of esDeHoy ? conteo.lineas : []) {
     const lugar = lugarDe(l.cuenta);
     if (!lugar) continue;
     const objetivo = l.tipo === "deuda" ? -l.saldo : l.saldo;
@@ -278,8 +284,9 @@ function aplicar(lectura, { origen = "whatsapp", mensajeId = null, ms = Date.now
   }
 
   // La caja (el total), solo si el conteo está completo.
-  if (completo) {
-    const r = cashbox.setCaja(suma, "tu conteo");
+  if (completo && esDeHoy) {
+    // Es parte del conteo: se deshace con él, no por separado.
+    const r = contexto.comoParte(() => cashbox.setCaja(suma, "tu conteo"));
     conteo.caja = { antes: r2(r.esperadoAntes), despues: suma, diferencia: r.diferencia, movId: r.movId, cajaInicialAntes: r.cajaInicialAntes, dia: r.dia };
   }
 
@@ -307,14 +314,16 @@ function deshacer(id) {
   if (!c) throw new Error("ese conteo ya no está");
   if (c.deshecho) throw new Error("ese conteo ya estaba deshecho");
   const avisos = [];
-  if (c.caja) {
-    try {
-      cashbox.deshacerConteoCaja(c.caja);
-    } catch (err) {
-      avisos.push(`la caja no se pudo volver atrás: ${err.message}`);
+  contexto.comoParte(() => {
+    if (c.caja) {
+      try {
+        cashbox.deshacerConteoCaja(c.caja);
+      } catch (err) {
+        avisos.push(`la caja no se pudo volver atrás: ${err.message}`);
+      }
     }
-  }
-  for (const cu of c.cuentas || []) if (cu.movId) cuentasMovil.removeMovimiento(cu.movId);
+    for (const cu of c.cuentas || []) if (cu.movId) cuentasMovil.removeMovimiento(cu.movId);
+  });
   for (const l of [...(c.lugares || [])].reverse()) lugaresDinero.restaurarAjuste(l.lugarId, l.ajusteAntes);
   referenceAccounts.removeConteo(id);
   c.deshecho = true;
@@ -345,11 +354,62 @@ function corregir(id, { lineas, totalEscrito } = {}) {
   const ultimoVivo = ultimoConteo();
   const vigente = !c.deshecho && c.fecha === fechaHora().fecha && ultimoVivo && ultimoVivo.id === id;
   if (!vigente && !c.deshecho) return corregirSoloRegistro(c, lectura);
-  if (!c.deshecho) deshacer(id);
-  const nuevo = aplicar(lectura, { origen: "panel", ms: c.ms });
+  const viejo = JSON.parse(JSON.stringify(c));
+  const nuevo = contexto.comoParte(() => {
+    if (!c.deshecho) deshacer(id);
+    return aplicar(lectura, { origen: "panel", ms: c.ms });
+  });
   datos().conteos = datos().conteos.filter((x) => x.id !== id);
   save();
+  bitacora.registrar({
+    que: "conteo",
+    accion: "edito",
+    ref: nuevo.id,
+    refs: [id],
+    resumen: `Corregiste tu conteo: ${nuevo.lineas.map((l) => `${etiqueta(l.cuenta)} ${soles(l.saldo)}`).join(" · ")}${nuevo.completo ? ` = ${soles(nuevo.suma)}` : ""}`,
+    deshacer: { tipo: "corregir", viejo, nuevoId: nuevo.id },
+  });
   return nuevo;
+}
+
+// Volver atrás una corrección: se va el corregido y vuelve el de antes con
+// sus números (y la caja y tus cuentas con ellos).
+function lecturaDe(c) {
+  return {
+    lineas: c.lineas.map((l) => ({
+      cuenta: l.cuenta,
+      saldo: l.saldo,
+      ultimo: l.ultimo,
+      original: `${l.saldo}${l.ultimo !== null && l.ultimo !== undefined ? ` - ${l.ultimo}` : ""} ${l.cuenta}`,
+    })),
+    totalEscrito: c.totalEscrito,
+  };
+}
+
+function deshacerCorreccion({ viejo, nuevoId }) {
+  const nuevo = getConteo(nuevoId);
+  if (!nuevo) throw new Error("ese conteo ya no está");
+  if (getConteo(viejo.id)) throw new Error("el conteo de antes ya está");
+  const copiaNuevo = JSON.parse(JSON.stringify(nuevo));
+  const vuelto = contexto.comoParte(() => {
+    if (!nuevo.deshecho) deshacer(nuevoId);
+    datos().conteos = datos().conteos.filter((x) => x.id !== nuevoId);
+    if (viejo.deshecho) {
+      datos().conteos.push(JSON.parse(JSON.stringify(viejo)));
+      return getConteo(viejo.id);
+    }
+    return aplicar(lecturaDe(viejo), { origen: viejo.origen, mensajeId: viejo.mensajeId, ms: viejo.ms });
+  });
+  save();
+  bitacora.registrar({
+    que: "conteo",
+    accion: "edito",
+    ref: vuelto.id,
+    refs: [nuevoId],
+    resumen: "Tu conteo volvió a como estaba",
+    deshacer: { tipo: "corregir", viejo: copiaNuevo, nuevoId: vuelto.id },
+  });
+  return vuelto;
 }
 
 function corregirSoloRegistro(c, lectura) {
@@ -375,17 +435,77 @@ function corregirSoloRegistro(c, lectura) {
     referenceAccounts.addEntrada(l.cuenta, l.saldo, l.original, { ultimo: l.ultimo, conteoId: c.id, fecha: c.fecha, hora: c.hora });
   }
   save();
-  bitacora.registrar({ que: "conteo", accion: "edito", ref: c.id, resumen: `Corregiste el conteo del ${c.fecha} ${c.hora} (solo el registro)`, antes, despues: c });
+  bitacora.registrar({
+    que: "conteo",
+    accion: "edito",
+    ref: c.id,
+    resumen: `Corregiste el conteo del ${c.fecha} ${c.hora} (solo el registro)`,
+    antes,
+    despues: c,
+    deshacer: { antes },
+  });
+  return c;
+}
+
+// El deshacer de "corregir solo el registro": el registro y sus
+// anotaciones vuelven a como estaban.
+function restaurarRegistro(antes) {
+  const c = getConteo(antes && antes.id);
+  if (!c) throw new Error("ese conteo ya no está");
+  if (c.deshecho) throw new Error("ese conteo ya está deshecho");
+  const previo = JSON.parse(JSON.stringify(c));
+  Object.keys(c).forEach((k) => delete c[k]);
+  Object.assign(c, JSON.parse(JSON.stringify(antes)));
+  referenceAccounts.removeConteo(c.id);
+  for (const l of c.lineas) {
+    referenceAccounts.addEntrada(l.cuenta, l.saldo, `${l.saldo}${l.ultimo !== null && l.ultimo !== undefined ? ` - ${l.ultimo}` : ""} ${l.cuenta}`, {
+      ultimo: l.ultimo,
+      conteoId: c.id,
+      fecha: c.fecha,
+      hora: c.hora,
+    });
+  }
+  save();
+  bitacora.registrar({
+    que: "conteo",
+    accion: "edito",
+    ref: c.id,
+    resumen: `El conteo del ${c.fecha} ${c.hora} volvió a como estaba`,
+    deshacer: { antes: previo },
+  });
   return c;
 }
 
 function borrar(id) {
   const c = getConteo(id);
   if (!c) return false;
-  if (!c.deshecho) deshacer(id);
+  const copia = JSON.parse(JSON.stringify(c));
+  contexto.comoParte(() => {
+    if (!c.deshecho) deshacer(id);
+  });
   datos().conteos = datos().conteos.filter((x) => x.id !== id);
   save();
+  bitacora.registrar({
+    que: "conteo",
+    accion: "borro",
+    ref: id,
+    resumen: `Borraste el conteo del ${c.fecha} ${c.hora}`,
+    deshacer: { conteo: copia },
+  });
   return true;
+}
+
+// Deshacer un borrado: vuelve a la lista, y si estaba aplicado, se aplica.
+function restaurarBorrado(copia) {
+  if (!copia || !copia.id) throw new Error("no sé qué conteo devolver");
+  if (getConteo(copia.id)) throw new Error("ese conteo ya está");
+  if (copia.deshecho) {
+    datos().conteos.push(JSON.parse(JSON.stringify(copia)));
+    save();
+    bitacora.registrar({ que: "conteo", accion: "deshizo", ref: copia.id, resumen: "Volvió a la lista un conteo deshecho" });
+    return getConteo(copia.id);
+  }
+  return aplicar(lecturaDe(copia), { origen: copia.origen, mensajeId: copia.mensajeId, ms: copia.ms });
 }
 
 // Un conteo deshecho se puede volver a aplicar tal cual (ahora).
@@ -562,6 +682,9 @@ module.exports = {
   borrar,
   crearDesdePanel,
   rehacer,
+  restaurarRegistro,
+  deshacerCorreccion,
+  restaurarBorrado,
   respuesta,
   plantilla,
   recordatorioPorMandar,

@@ -62,18 +62,22 @@ function horaLabel(d) {
 function addFaltante(monto, descripcion, movimientoId) {
   const ahora = peruAhora();
   datos().total += monto;
-  datos().movimientos.push({
+  const mov = {
     id: nuevoIdFaltante(),
     fecha: fechaLabel(ahora),
     hora: horaLabel(ahora),
     monto,
     descripcion: descripcion || "",
     movimientoId: movimientoId || null,
-  });
+  };
+  datos().movimientos.push(mov);
   save();
   bitacora.registrar({
     que: "faltante",
     accion: "creo",
+    ref: mov.id,
+    refs: movimientoId ? [movimientoId] : [],
+    deshacer: { id: mov.id, movimientoId: movimientoId || null },
     resumen: "Te faltaron S/ " + monto + (descripcion ? " · " + descripcion : "") +
       ". En total llevas S/ " + datos().total,
   });
@@ -125,6 +129,8 @@ function editMovimiento(indice, cambios) {
     resumen: "Corregiste un faltante. En total llevas S/ " + datos().total,
     antes: copiaAntes,
     despues: mov,
+    refs: mov.movimientoId ? [mov.movimientoId] : [],
+    deshacer: { antes: copiaAntes },
   });
   return mov;
 }
@@ -142,8 +148,30 @@ function removeMovimiento(indice) {
     ref: mov.id,
     resumen: "Borraste un faltante de S/ " + mov.monto + ". En total llevas S/ " + datos().total,
     antes: mov,
+    refs: mov.movimientoId ? [mov.movimientoId] : [],
+    deshacer: { mov },
   });
   return mov;
+}
+
+// El deshacer de un borrado: vuelve tal cual, sumando al total.
+function restaurarMovimiento(mov) {
+  if (!mov || !mov.id) throw new Error("no sé qué faltante devolver");
+  if (datos().movimientos.some((m) => m.id === mov.id)) throw new Error("ese faltante ya está");
+  const copia = JSON.parse(JSON.stringify(mov));
+  copia.monto = Number(copia.monto) || 0;
+  datos().movimientos.push(copia);
+  datos().total += copia.monto;
+  save();
+  bitacora.registrar({
+    que: "faltante",
+    accion: "creo",
+    ref: copia.id,
+    refs: copia.movimientoId ? [copia.movimientoId] : [],
+    resumen: "Volvió un faltante de S/ " + copia.monto + ". En total llevas S/ " + datos().total,
+    deshacer: { id: copia.id, movimientoId: copia.movimientoId || null },
+  });
+  return copia;
 }
 
 // El camino inverso: borrar el gasto desde Movimientos también tiene que
@@ -171,4 +199,5 @@ module.exports = {
   removeMovimientoPorId,
   removePorMovimiento,
   editPorMovimiento,
+  restaurarMovimiento,
 };

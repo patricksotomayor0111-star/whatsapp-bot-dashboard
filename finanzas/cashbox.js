@@ -185,6 +185,8 @@ function setCaja(montoContado, origen = "conteo de caja") {
   bitacora.registrar({
     que: "caja",
     accion: "conto",
+    ref: movimiento.id,
+    deshacer: { movId: movimiento.id, cajaInicialAntes, dia: movimiento.fecha },
     resumen: "Contaste S/ " + montoContado + ". Esperado S/ " + esperadoAntes +
       (diferencia === 0 ? " (cuadró)" : diferencia > 0 ? " (sobraban " + diferencia + ")" : " (faltaban " + Math.abs(diferencia) + ")"),
   });
@@ -577,6 +579,7 @@ function editMovimiento(indice, cambios) {
     resumen: "Corregiste: " + (mov.descripcion || "un movimiento") + " · S/ " + mov.monto,
     antes: copiaAntes,
     despues: mov,
+    deshacer: { antes: copiaAntes },
   });
   return mov;
 }
@@ -608,8 +611,30 @@ function removeMovimiento(indice) {
     ref: mov.id,
     resumen: "Borraste: " + (mov.descripcion || "un movimiento") + " · S/ " + mov.monto,
     antes: mov,
+    deshacer: { mov },
   });
   return true;
+}
+
+// Devuelve un movimiento borrado tal cual estaba (mismo id, misma fecha),
+// con su efecto en los totales. Es el "deshacer" de un borrado.
+function restaurarMovimiento(mov) {
+  if (!mov || !mov.id || !mov.tipo) throw new Error("no sé qué movimiento devolver");
+  if (datos().movimientos.some((m) => m.id === mov.id)) throw new Error("ese movimiento ya está");
+  const copia = JSON.parse(JSON.stringify(mov));
+  copia.monto = Number(copia.monto) || 0;
+  datos().movimientos.push(copia);
+  const efecto = efectoDelta(copia.tipo, copia.monto, 1);
+  ajustarTotalesPorFecha(copia.fecha, efecto.g, efecto.gs, copia.hora);
+  save();
+  bitacora.registrar({
+    que: "movimiento",
+    accion: "creo",
+    ref: copia.id,
+    resumen: "Volvió: " + (copia.descripcion || "un movimiento") + " · S/ " + copia.monto,
+    despues: copia,
+  });
+  return copia;
 }
 
 function getCierres() {
@@ -787,4 +812,5 @@ module.exports = {
   removeMovimiento,
   editMovimientoPorId,
   removeMovimientoPorId,
+  restaurarMovimiento,
 };
