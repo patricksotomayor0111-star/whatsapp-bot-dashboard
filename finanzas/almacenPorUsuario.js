@@ -1,6 +1,43 @@
 const fs = require("fs");
 const { userDataPath } = require("./dataDir");
-const { usuarioActual } = require("./contexto");
+const contexto = require("./contexto");
+const { usuarioActual } = contexto;
+
+// Las listas de ajustes que se pueden deshacer enteras (ver
+// deshacerBitacora.js): las chicas, y que no tienen su propio historial.
+// La caja, las deudas, la custodia, los faltantes, los préstamos, Mis
+// cuentas y los conteos no van: cada cambio de esos ya queda anotado con
+// lo necesario para deshacerlo, y volverlas enteras pisaría lo demás.
+// null = la lista entera; si no, solo esas partes (las de ajustes de un
+// archivo que también guarda plata: los lugares sí, sus saldos no).
+const CON_FOTO = new Map([
+  ["reminders-data.json", null],
+  ["tasks-data.json", null],
+  ["locales-data.json", null],
+  ["budget-categories-data.json", null],
+  ["scheduled-expenses-data.json", null],
+  ["finance-goals-data.json", null],
+  ["production-goals-data.json", null],
+  ["product-prices-data.json", null],
+  ["fuentes-ingreso-data.json", null],
+  ["query-intents-data.json", null],
+  ["dias-libres-data.json", null],
+  ["combustible-data.json", null],
+  ["lugares-dinero-data.json", ["lugares"]],
+  ["reference-accounts-data.json", ["nombres"]],
+  ["conteos-data.json", ["cuentas", "recordatorio"]],
+]);
+
+function parteDe(archivo, obj) {
+  const partes = CON_FOTO.get(archivo);
+  if (!partes) return obj;
+  const out = {};
+  for (const k of partes) out[k] = obj[k];
+  return out;
+}
+
+// Para volver una lista a como estaba.
+const registro = new Map();
 
 // Guarda un archivo JSON por cuenta, con su copia en memoria.
 //
@@ -27,6 +64,7 @@ function crearAlmacen(archivo, parsear) {
       }
       enMemoria.set(id, contenido);
     }
+    if (CON_FOTO.has(archivo)) contexto.tomarFoto(archivo, () => parteDe(archivo, enMemoria.get(id)));
     return enMemoria.get(id);
   }
 
@@ -45,7 +83,35 @@ function crearAlmacen(archivo, parsear) {
     enMemoria.delete(id);
   }
 
-  return { datos, guardar, olvidar };
+  const almacen = { datos, guardar, olvidar };
+  registro.set(archivo, almacen);
+  return almacen;
 }
 
-module.exports = { crearAlmacen };
+function fotografiable(archivo) {
+  return CON_FOTO.has(archivo);
+}
+
+function contenidoActual(archivo) {
+  const a = registro.get(archivo);
+  return a ? JSON.stringify(parteDe(archivo, a.datos())) : null;
+}
+
+// Vuelve la lista a lo que dice "texto" (la foto de antes), sin cambiar el
+// objeto que ya tienen los módulos en la mano.
+function restaurarArchivo(archivo, texto) {
+  const a = registro.get(archivo);
+  if (!a || !CON_FOTO.has(archivo)) throw new Error("esa lista no se puede volver atrás");
+  const obj = a.datos();
+  const antes = JSON.parse(texto);
+  const partes = CON_FOTO.get(archivo);
+  if (partes) {
+    for (const k of partes) obj[k] = antes[k];
+  } else {
+    Object.keys(obj).forEach((k) => delete obj[k]);
+    Object.assign(obj, antes);
+  }
+  a.guardar();
+}
+
+module.exports = { crearAlmacen, fotografiable, contenidoActual, restaurarArchivo };

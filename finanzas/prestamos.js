@@ -113,6 +113,8 @@ function addPrestamo({ label, recibido, aDevolver, fecha, recordatorioId, movimi
     que: "prestamo",
     accion: "creo",
     ref: p.id,
+    refs: p.movimientoId ? [p.movimientoId] : [],
+    deshacer: { nuevo: true, id: p.id, movimientoId: p.movimientoId },
     resumen: "Pediste prestado S/ " + entro + " a " + nombre +
       (p.aDevolver !== entro ? " (devuelves S/ " + p.aDevolver + ")" : ""),
   });
@@ -146,6 +148,7 @@ function editPrestamo(id, cambios) {
     resumen: "Corregiste el préstamo de " + p.label + ". Falta S/ " + saldoDe(p),
     antes: { monto: antes.aDevolver, descripcion: antes.label },
     despues: { monto: p.aDevolver, descripcion: p.label },
+    deshacer: { antes, despues: { ...p, pagos: undefined } },
   });
   return conCalculos(p);
 }
@@ -161,8 +164,46 @@ function removePrestamo(id) {
     ref: id,
     resumen: "Borraste el préstamo de " + p.label + " · S/ " + p.aDevolver,
     antes: { monto: p.aDevolver, descripcion: p.label },
+    deshacer: { prestamo: p },
   });
   return true;
+}
+
+// Los "deshacer" de un borrado: vuelven tal cual (mismo id).
+function restaurarPrestamo(p) {
+  if (!p || !p.id) throw new Error("no sé qué préstamo devolver");
+  if (datos().prestamos.some((x) => x.id === p.id)) throw new Error("ese préstamo ya está");
+  const copia = JSON.parse(JSON.stringify(p));
+  if (!Array.isArray(copia.pagos)) copia.pagos = [];
+  datos().prestamos.push(copia);
+  save();
+  bitacora.registrar({
+    que: "prestamo",
+    accion: "creo",
+    ref: copia.id,
+    resumen: "Volvió el préstamo de " + copia.label + ". Falta S/ " + saldoDe(copia),
+    deshacer: { nuevo: true, id: copia.id },
+  });
+  return conCalculos(copia);
+}
+
+function restaurarPago(id, pago) {
+  const p = datos().prestamos.find((x) => x.id === id);
+  if (!p) throw new Error("ese préstamo ya no está");
+  if (!pago || !pago.id) throw new Error("no sé qué pago devolver");
+  if ((p.pagos || []).some((x) => x.id === pago.id)) throw new Error("ese pago ya está");
+  p.pagos.push(JSON.parse(JSON.stringify(pago)));
+  if (saldoDe(p) <= 0.009) p.activo = false;
+  save();
+  bitacora.registrar({
+    que: "prestamo",
+    accion: "pago",
+    ref: p.id,
+    refs: [pago.id],
+    resumen: "Volvió un pago de S/ " + pago.monto + " a " + p.label + ". Falta S/ " + saldoDe(p),
+    deshacer: { id: p.id, pagoId: pago.id },
+  });
+  return conCalculos(p);
 }
 
 // ---------- Pagos ----------
@@ -175,14 +216,15 @@ function registrarPago(id, { monto, fecha, descripcion, origen } = {}) {
   if (!(m > 0)) throw new Error("¿De cuánto fue el pago?");
   const ahora = businessDay.peruAhora();
 
-  p.pagos.push({
+  const pago = {
     id: nuevoId("pag"),
     fecha: fecha || businessDay.businessDayLabel(),
     hora: businessDay.horaLabel(ahora),
     monto: m,
     descripcion: descripcion || "",
     origen: origen === "pendiente" ? "pendiente" : "panel",
-  });
+  };
+  p.pagos.push(pago);
 
   const saldo = saldoDe(p);
   // Al terminar de pagarlo deja de estar activo, pero no se borra: el
@@ -194,6 +236,8 @@ function registrarPago(id, { monto, fecha, descripcion, origen } = {}) {
     que: "prestamo",
     accion: "pago",
     ref: p.id,
+    refs: [pago.id],
+    deshacer: { id: p.id, pagoId: pago.id },
     resumen: "Pagaste S/ " + m + " de lo que le debes a " + p.label +
       (saldo <= 0.009 ? ". ¡Terminaste de pagarlo!" : ". Falta S/ " + saldo),
   });
@@ -215,6 +259,8 @@ function quitarPago(id, pagoId) {
     ref: p.id,
     resumen: "Borraste un pago de S/ " + pago.monto + " a " + p.label + ". Falta S/ " + saldoDe(p),
     antes: { monto: pago.monto, fecha: pago.fecha },
+    refs: [pago.id],
+    deshacer: { id: p.id, pago },
   });
   return conCalculos(p);
 }
@@ -386,6 +432,8 @@ function abrirOSumar({ label, recibido, movimientoId }) {
     que: "prestamo",
     accion: "creo",
     ref: existente.id,
+    refs: movimientoId ? [movimientoId] : [],
+    deshacer: { suma: entro, id: existente.id, movimientoId: movimientoId || null },
     resumen: "Pediste S/ " + entro + " más a " + existente.label + ". Ahora le debes S/ " + saldoDe(existente),
   });
   return conCalculos(existente);
@@ -411,6 +459,8 @@ function esPrestamo(descripcion) {
 }
 
 module.exports = {
+  restaurarPrestamo,
+  restaurarPago,
   getPalabras,
   setPalabras,
   esPrestamo,

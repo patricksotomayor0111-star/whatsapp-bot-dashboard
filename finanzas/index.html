@@ -1043,15 +1043,19 @@ total 836.8</pre>
         <div id="financeTabBitacora" class="finance-tab-panel hidden space-y-4">
           <section class="card bg-white border border-slate-100 py-3">
             <p class="eyebrow text-slate-600"><i class="fa-solid fa-clock-rotate-left"></i> HISTORIAL DE CAMBIOS</p>
-            <p class="text-xs text-slate-400 mt-1">Todo lo que cambió y de dónde vino. No se puede editar ni borrar: para eso sirve.</p>
+            <p class="text-xs text-slate-400 mt-1">Todo lo que cambió y de dónde vino, también lo que entró por WhatsApp. Las líneas no se borran, pero con <b>Deshacer</b> vuelves atrás un cambio (y lo que se hizo junto con él).</p>
             <select id="bitacoraFiltro" class="w-full mt-3 bg-white rounded-xl px-3 py-2 text-xs border border-slate-200">
               <option value="">Todo</option>
               <option value="movimiento">Ganancias y gastos</option>
               <option value="caja">Conteos de caja</option>
+              <option value="conteo">Tus conteos (Anotaciones)</option>
               <option value="dia">Cierres de día</option>
-              <option value="deuda">Deudas</option>
+              <option value="deuda">Me deben</option>
               <option value="custodia">Custodia</option>
               <option value="faltante">Faltantes</option>
+              <option value="prestamo">Lo que debo</option>
+              <option value="cuenta">Mis cuentas</option>
+              <option value="ajuste">Ajustes y listas</option>
             </select>
           </section>
           <div id="bitacoraLista" class="space-y-1.5"></div>
@@ -1174,6 +1178,7 @@ total 836.8</pre>
           <button id="hojaCancelar" class="flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold bg-slate-100 text-slate-600 active:scale-95 transition-all">Cancelar</button>
           <button id="hojaEliminar" class="flex-1 rounded-xl px-4 py-2.5 text-sm font-semibold bg-rose-50 text-rose-600 active:scale-95 transition-all">Eliminar</button>
         </div>
+        <button id="hojaDeshacer" class="w-full mt-2 rounded-xl px-4 py-2.5 text-xs font-semibold bg-white border border-slate-200 text-slate-600 active:scale-95 transition-all">↩️ Deshacer el último cambio de este</button>
       </div>
     </div>
 

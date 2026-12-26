@@ -31,6 +31,7 @@ const users = require("./users");
 const cuentasMovil = require("./cuentasMovil");
 const busquedaGeneral = require("./busquedaGeneral");
 const conteos = require("./conteos");
+const deshacerBitacora = require("./deshacerBitacora");
 const gmailScript = require("./gmailScript");
 const contexto = require("./contexto");
 const chatConfig = require("./chatConfig");
@@ -170,6 +171,23 @@ app.use((req, res, next) => {
     // Para la bitacora: todo lo que cambie de aca en adelante salio del
     // panel, no de un mensaje de WhatsApp ni de algo automatico.
     contexto.marcarOrigen("panel");
+    // Lo que este pedido anotó en el historial viaja en la respuesta: con
+    // eso el panel ofrece "Guardado · Deshacer" en cualquier pantalla.
+    const cambia = req.method !== "GET" && req.path.startsWith("/api/");
+    if (cambia) contexto.activarFotos();
+    const jsonOriginal = res.json.bind(res);
+    res.json = (cuerpo) => {
+      if (cambia && res.statusCode < 400) {
+        try {
+          deshacerBitacora.anotarAjustesDelPedido();
+        } catch (err) {
+          console.error("No se pudo anotar el ajuste en el historial:", err.message);
+        }
+      }
+      const ids = contexto.cambiosDelPedido();
+      if (ids.length && !res.headersSent) res.set("X-Bitacora", ids.join(","));
+      return jsonOriginal(cuerpo);
+    };
     next();
   });
 });
@@ -812,6 +830,15 @@ app.get("/api/cashbox/today", (req, res) => {
     // Cuanto de lo que tienes en la mano es tuyo de verdad.
     deVerdad: plataDeVerdad(hoy.esperado || 0),
   });
+});
+
+// Contar la caja desde el panel: lo mismo que "1050 caja chica" por
+// WhatsApp. La diferencia queda anotada y se puede deshacer.
+app.post("/api/cashbox/contar", (req, res) => {
+  const monto = Number(req.body?.monto);
+  if (!Number.isFinite(monto) || monto < 0) return res.status(400).json({ error: "¿Cuánto contaste?" });
+  const r = cashbox.setCaja(Math.round(monto * 100) / 100, "conteo de caja (panel)");
+  res.json({ ok: true, ...r, hoy: cashbox.getToday() });
 });
 
 // Corregir/reconstruir un día completo a mano (para que el Excel cuadre):
@@ -1463,20 +1490,59 @@ app.delete("/api/finance/accounts/entries/:index", (req, res) => {
 // día) más el día en curso, para los gráficos y la lista diaria de
 // Finanzas.
 // ---------- Historial de cambios ----------
-// Quien toco que y cuando. Es de solo lectura a proposito: si se pudiera
-// editar o borrar, dejaria de servir para lo unico que sirve, que es
-// averiguar por que algo no cuadra.
+// Quien toco que y cuando. Las lineas no se editan ni se borran: si se
+// pudiera, dejaria de servir para lo unico que sirve, que es averiguar por
+// que algo no cuadra. Lo que si se puede es DESHACER un cambio: eso hace el
+// cambio contrario y queda anotado como una linea mas.
 app.get("/api/finance/bitacora", (req, res) => {
   const limite = Math.min(Number(req.query.limite) || 200, 1000);
   res.json({
-    entradas: bitacora.getEntradas({
-      desde: req.query.desde || "",
-      hasta: req.query.hasta || "",
-      que: req.query.que || "",
-      limite,
-    }),
+    entradas: bitacora
+      .getEntradas({
+        desde: req.query.desde || "",
+        hasta: req.query.hasta || "",
+        que: req.query.que || "",
+        limite,
+      })
+      .map(deshacerBitacora.conEstado),
     total: bitacora.contar(),
   });
+});
+
+// Deshacer una linea (y lo que se hizo junto con ella).
+app.post("/api/finance/bitacora/:id/deshacer", (req, res) => {
+  try {
+    const r = deshacerBitacora.deshacerGrupo(req.params.id);
+    res.json({ ok: true, hechos: r.hechos, avisos: r.avisos });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// El "Deshacer el último cambio" de un registro (un movimiento, una deuda...).
+app.post("/api/finance/bitacora/deshacer-ref", (req, res) => {
+  const ref = String(req.body?.ref || "");
+  if (!ref) return res.status(400).json({ error: "¿De qué?" });
+  const ultima = bitacora.porRef(ref).find((e) => !e.deshecha && !e.interna && deshacerBitacora.puedeDeshacer(e).si);
+  if (!ultima) return res.status(404).json({ error: "No hay cambios para deshacer en esto." });
+  try {
+    const r = deshacerBitacora.deshacerGrupo(ultima.id);
+    res.json({ ok: true, hechos: r.hechos, avisos: r.avisos, resumen: ultima.resumen });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// El "Deshacer" del aviso "Guardado": las lineas que dejo ese pedido.
+app.post("/api/finance/bitacora/deshacer", (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String).slice(0, 600) : [];
+  if (!ids.length) return res.status(400).json({ error: "Nada que deshacer." });
+  try {
+    const r = deshacerBitacora.deshacerEntradas(ids);
+    res.json({ ok: true, hechos: r.hechos, avisos: r.avisos });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 app.get("/api/finance/history", (req, res) => {

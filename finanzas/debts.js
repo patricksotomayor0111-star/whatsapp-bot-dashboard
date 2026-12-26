@@ -72,19 +72,22 @@ function addDebt(personaRaw, monto, descripcion) {
   const p = ensurePersona(k, personaRaw.trim());
   const ahora = peruAhora();
   p.saldo += monto;
-  p.movimientos.push({
+  const mov = {
     id: nuevoIdMov(),
     fecha: fechaLabel(ahora),
     hora: horaLabel(ahora),
     tipo: "debe",
     monto,
     descripcion: descripcion || "",
-  });
+  };
+  p.movimientos.push(mov);
   save();
   bitacora.registrar({
     que: "deuda",
     accion: "creo",
     ref: k,
+    refs: [mov.id],
+    deshacer: { k, movId: mov.id },
     resumen: p.label + " te quedó debiendo S/ " + monto + (descripcion ? " · " + descripcion : "") +
       ". Ahora te debe S/ " + p.saldo,
   });
@@ -98,19 +101,22 @@ function payDebt(personaRaw, monto, descripcion) {
   const p = ensurePersona(k, personaRaw.trim());
   const ahora = peruAhora();
   p.saldo -= monto;
-  p.movimientos.push({
+  const mov = {
     id: nuevoIdMov(),
     fecha: fechaLabel(ahora),
     hora: horaLabel(ahora),
     tipo: "pago",
     monto,
     descripcion: descripcion || "",
-  });
+  };
+  p.movimientos.push(mov);
   save();
   bitacora.registrar({
     que: "deuda",
     accion: "pago",
     ref: k,
+    refs: [mov.id],
+    deshacer: { k, movId: mov.id },
     resumen: p.label + " te pagó S/ " + monto + (descripcion ? " · " + descripcion : "") +
       ". Queda debiendo S/ " + p.saldo,
   });
@@ -203,6 +209,7 @@ function editMovimiento(personaRaw, indice, cambios) {
     resumen: "Corregiste un movimiento de " + p.label + ". Ahora te debe S/ " + p.saldo,
     antes: copiaAntes,
     despues: mov,
+    deshacer: { k: normKey(personaRaw), antes: copiaAntes },
   });
   return { saldo: p.saldo, movimiento: mov };
 }
@@ -221,11 +228,33 @@ function removeMovimiento(personaRaw, indice) {
     ref: mov.id,
     resumen: "Borraste un movimiento de " + p.label + ". Ahora te debe S/ " + p.saldo,
     antes: mov,
+    deshacer: { k: normKey(personaRaw), mov, label: p.label },
   });
   return true;
 }
 
+// El deshacer de un borrado: vuelve tal cual, con su efecto en el saldo.
+function restaurarMovimiento(k, mov, label) {
+  if (!mov || !mov.id) throw new Error("no sé qué movimiento devolver");
+  if (!datos().personas[k] && !label) throw new Error("esa persona ya no está en Me deben");
+  const p = ensurePersona(k, datos().personas[k] ? null : label);
+  if ((p.movimientos || []).some((m) => m.id === mov.id)) throw new Error("ese movimiento ya está");
+  p.movimientos.push(JSON.parse(JSON.stringify(mov)));
+  p.saldo += efectoDelta(mov.tipo, Number(mov.monto) || 0, 1);
+  save();
+  bitacora.registrar({
+    que: "deuda",
+    accion: mov.tipo === "pago" ? "pago" : "creo",
+    ref: k,
+    refs: [mov.id],
+    resumen: "Volvió un movimiento de " + p.label + " · S/ " + mov.monto + ". Ahora te debe S/ " + p.saldo,
+    deshacer: { k, movId: mov.id },
+  });
+  return mov;
+}
+
 module.exports = {
+  restaurarMovimiento,
   addDebt,
   payDebt,
   getDeudas,

@@ -2165,6 +2165,8 @@ async function startBot(userId) {
 async function procesarMensajes(bot, messages) {
   {
     for (const msg of messages) {
+      // Cada mensaje es un cambio aparte en el historial (para deshacerlo solo).
+      contexto.nuevoGrupo();
       if (!msg?.message) {
         // Un mensaje que WhatsApp entregó sin poder leerse (cifrado: pasa
         // al vincular de nuevo, hasta que el celular comparte las llaves).
